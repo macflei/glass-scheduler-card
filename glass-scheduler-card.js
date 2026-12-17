@@ -102,37 +102,71 @@ class GlassSchedulerCard extends HTMLElement {
     let planSlots = [];
     let planNoStop = false;
     if (rawSlots.length > 0) {
-      rawSlots.forEach((s, idx) => {
-        let start = '07:00';
-        let stop = '16:00';
-        let act = {};
+      let i = 0;
+      while (i < rawSlots.length) {
+        const s = rawSlots[i];
+        const rawS = typeof s === 'string' ? s.split(' - ')[0].trim() : String(s?.start || '');
+        const rawE = typeof s === 'string' ? (s.split(' - ')[1] || '').trim() : String(s?.stop || '');
+        const act = (typeof s === 'object' && s !== null && Array.isArray(s.actions) && s.actions[0])
+          ? s.actions[0]
+          : (rawActions[i] || rawActions[0] || {});
 
-        if (typeof s === 'string') {
-          const parts = s.split(' - ');
-          const rawS = (parts[0] || '').trim();
-          const rawE = (parts[1] || '').trim();
-          if (!rawE) planNoStop = true;
-          start = /^\d{1,2}:\d{2}/.test(rawS) ? rawS.slice(0, 5) : '07:00';
-          stop = /^\d{1,2}:\d{2}/.test(rawE) ? rawE.slice(0, 5) : '16:00';
-          act = rawActions[idx] || rawActions[0] || {};
-        } else if (typeof s === 'object' && s !== null) {
-          const rawS = String(s.start || '');
-          const rawE = String(s.stop || '');
-          if (!rawE) planNoStop = true;
-          start = /^\d{1,2}:\d{2}/.test(rawS) ? rawS.slice(0, 5) : '07:00';
-          stop = /^\d{1,2}:\d{2}/.test(rawE) ? rawE.slice(0, 5) : '16:00';
-          act = (Array.isArray(s.actions) && s.actions[0]) ? s.actions[0] : (rawActions[idx] || {});
+        if (!rawE) planNoStop = true;
+
+        const lowerS = rawS.toLowerCase();
+        const isSun = lowerS.includes('sunrise') || lowerS.includes('sunset');
+
+        if (isSun) {
+          const slotType = lowerS.includes('sunrise') ? 'sunrise' : 'sunset';
+          const sunOffset = this._parseOffsetMinutes(lowerS);
+          let limitEnabled = false;
+          let limitType = slotType === 'sunset' ? 'latest' : 'earliest';
+          let limitTime = slotType === 'sunset' ? '21:30' : '07:00';
+
+          const nextS = rawSlots[i + 1];
+          if (nextS && typeof nextS === 'object' && Array.isArray(nextS.conditions) && nextS.conditions.length > 0 && typeof s === 'object' && Array.isArray(s.conditions) && s.conditions.length > 0) {
+            const nextStart = String(nextS.start || '');
+            if (/^\d{1,2}:\d{2}/.test(nextStart)) {
+              limitEnabled = true;
+              limitTime = nextStart.slice(0, 5);
+              const condState = s.conditions[0]?.state || '';
+              if (slotType === 'sunrise') {
+                limitType = (condState === 'below_horizon') ? 'latest' : 'earliest';
+              } else {
+                limitType = (condState === 'above_horizon') ? 'earliest' : 'latest';
+              }
+              i += 1;
+            }
+          }
+
+          planSlots.push({
+            slotType,
+            start: '07:00',
+            stop: '16:00',
+            sunOffset,
+            limitEnabled,
+            limitType,
+            limitTime,
+            service: act.service || '',
+            serviceData: act.service_data || act.data || {}
+          });
+        } else {
+          const start = /^\d{1,2}:\d{2}/.test(rawS) ? rawS.slice(0, 5) : '07:00';
+          const stop = /^\d{1,2}:\d{2}/.test(rawE) ? rawE.slice(0, 5) : '16:00';
+          planSlots.push({
+            slotType: 'fixed',
+            start,
+            stop,
+            sunOffset: 0,
+            limitEnabled: false,
+            limitType: 'earliest',
+            limitTime: '07:00',
+            service: act.service || '',
+            serviceData: act.service_data || act.data || {}
+          });
         }
-
-
-
-        planSlots.push({
-          start,
-          stop,
-          service: act.service || '',
-          serviceData: act.service_data || act.data || {}
-        });
-      });
+        i += 1;
+      }
     }
 
     const firstSlot = rawSlots[0];
@@ -188,6 +222,7 @@ class GlassSchedulerCard extends HTMLElement {
       nextTrigger: attr.next_trigger || null
     };
   }
+
 
 
   _parseOffsetMinutes(str) {
@@ -388,8 +423,13 @@ class GlassSchedulerCard extends HTMLElement {
       const draftPlanSlots = (parsed.planSlots || []).map(sl => {
         const m = matchAct(sl.service, sl.serviceData);
         return {
+          slotType: sl.slotType || 'fixed',
           start: sl.start || '07:00',
           stop: sl.stop || '16:00',
+          sunOffset: sl.sunOffset || 0,
+          limitEnabled: sl.limitEnabled || false,
+          limitType: sl.limitType || 'earliest',
+          limitTime: sl.limitTime || '07:00',
           actionId: m.actionId,
           paramValue: m.paramValue
         };
@@ -397,7 +437,11 @@ class GlassSchedulerCard extends HTMLElement {
 
       if (draftPlanSlots.length === 0) {
         const firstAct = actions[0] || {};
-        draftPlanSlots.push({ start: '07:00', stop: '16:00', actionId: firstAct.id || '', paramValue: firstAct.default ?? null });
+        draftPlanSlots.push({
+          slotType: 'fixed', start: '07:00', stop: '16:00',
+          sunOffset: 0, limitEnabled: false, limitType: 'earliest', limitTime: '07:00',
+          actionId: firstAct.id || '', paramValue: firstAct.default ?? null
+        });
       }
 
       this._draft = {
@@ -435,13 +479,14 @@ class GlassSchedulerCard extends HTMLElement {
         paramValue: firstAct.default ?? null,
         planNoStop: false,
         planSlots: [
-          { start: '07:00', stop: '16:00', actionId: firstAct.id || '', paramValue: firstAct.default ?? null },
-          { start: '16:00', stop: '21:00', actionId: firstAct.id || '', paramValue: firstAct.default ?? null }
+          { slotType: 'fixed', start: '07:00', stop: '16:00', sunOffset: 0, limitEnabled: false, limitType: 'earliest', limitTime: '07:00', actionId: firstAct.id || '', paramValue: firstAct.default ?? null },
+          { slotType: 'fixed', start: '16:00', stop: '21:00', sunOffset: 0, limitEnabled: false, limitType: 'earliest', limitTime: '07:00', actionId: firstAct.id || '', paramValue: firstAct.default ?? null }
         ]
       };
     }
     this._render();
   }
+
 
   _closeEditor() {
     this._draft = null;
@@ -475,15 +520,50 @@ class GlassSchedulerCard extends HTMLElement {
 
     let timeslotsPayload = [];
     if (d.timeMode === 'plan') {
-      timeslotsPayload = d.planSlots.map(sl => {
-        const slotObj = {
-          start: sl.start.length === 5 ? `${sl.start}:00` : sl.start,
-          actions: [buildActionObj(sl.actionId, sl.paramValue)]
-        };
-        if (!d.planNoStop) {
-          slotObj.stop = sl.stop === '00:00' ? '23:59:59' : (sl.stop.length === 5 ? `${sl.stop}:00` : sl.stop);
+      d.planSlots.forEach(sl => {
+        const slotActObj = buildActionObj(sl.actionId, sl.paramValue);
+        const sType = sl.slotType || 'fixed';
+
+        if (sType === 'sunrise' || sType === 'sunset') {
+          const sunStart = this._formatSunTimeString(sType, sl.sunOffset || 0);
+          if (sl.limitEnabled) {
+            const limStr = (sl.limitTime || '07:00').length === 5 ? `${sl.limitTime}:00` : sl.limitTime;
+            const isSunrise = sType === 'sunrise';
+            const isEarliest = (sl.limitType || 'earliest') === 'earliest';
+            const sunCondState = isSunrise
+              ? (isEarliest ? 'above_horizon' : 'below_horizon')
+              : (isEarliest ? 'above_horizon' : 'below_horizon');
+
+            timeslotsPayload.push(
+              {
+                start: sunStart,
+                actions: [slotActObj],
+                conditions: [{ entity_id: 'sun.sun', condition: 'state', state: sunCondState }],
+                condition_type: 'and'
+              },
+              {
+                start: limStr,
+                actions: [slotActObj],
+                conditions: [{ entity_id: 'sun.sun', condition: 'state', state: sunCondState }],
+                condition_type: 'and'
+              }
+            );
+          } else {
+            timeslotsPayload.push({
+              start: sunStart,
+              actions: [slotActObj]
+            });
+          }
+        } else {
+          const slotObj = {
+            start: sl.start.length === 5 ? `${sl.start}:00` : sl.start,
+            actions: [slotActObj]
+          };
+          if (!d.planNoStop) {
+            slotObj.stop = sl.stop === '00:00' ? '23:59:59' : (sl.stop.length === 5 ? `${sl.stop}:00` : sl.stop);
+          }
+          timeslotsPayload.push(slotObj);
         }
-        return slotObj;
       });
     } else {
       let startStr = `${String(d.hour).padStart(2, '0')}:${String(d.minute).padStart(2, '0')}:00`;
@@ -497,6 +577,7 @@ class GlassSchedulerCard extends HTMLElement {
         }
       ];
     }
+
 
 
     const weekdays = d.repeatPreset === 'once' ? ['daily'] : this._arrayToWeekdays(d.activeDays);
@@ -1062,43 +1143,34 @@ class GlassSchedulerCard extends HTMLElement {
       d.planSlots.forEach((sl, idx) => {
         const card = document.createElement('div');
         card.className = 'plan-slot-card';
+        const sType = sl.slotType || 'fixed';
 
-        const topRow = document.createElement('div');
-        topRow.className = 'plan-slot-top';
+        const modeBar = document.createElement('div');
+        modeBar.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px;';
 
-        const timeGrp = document.createElement('div');
-        timeGrp.className = 'plan-time-group';
-
-        const isEditingStart = d.editingSlot?.idx === idx && d.editingSlot?.field === 'start';
-        const isEditingStop = d.editingSlot?.idx === idx && d.editingSlot?.field === 'stop';
-
-        const btnStart = document.createElement('button');
-        btnStart.className = `plan-time-btn ${isEditingStart ? 'active' : ''}`;
-        btnStart.textContent = sl.start;
-        btnStart.addEventListener('click', () => {
-          this._draft.editingSlot = isEditingStart ? null : { idx, field: 'start' };
-          this._render();
-        });
-
-        timeGrp.appendChild(btnStart);
-
-        let btnStop = null;
-        if (!d.planNoStop) {
-          const dash = document.createElement('span');
-          dash.textContent = '–';
-
-          btnStop = document.createElement('button');
-          btnStop.className = `plan-time-btn ${isEditingStop ? 'active' : ''}`;
-          btnStop.textContent = sl.stop;
-          btnStop.addEventListener('click', () => {
-            this._draft.editingSlot = isEditingStop ? null : { idx, field: 'stop' };
+        const typePills = document.createElement('div');
+        typePills.style.cssText = 'display:flex; gap:4px; background:rgba(0,0,0,0.22); padding:3px; border-radius:10px;';
+        [['fixed', 'Uhrzeit'], ['sunrise', '🌅 Aufgang'], ['sunset', '🌇 Untergang']].forEach(([val, lbl]) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = lbl;
+          const active = sType === val;
+          b.style.cssText = `padding:5px 9px; border-radius:8px; border:none; font-size:11px; font-weight:600; cursor:pointer; transition:all 0.15s; background:${active ? this._config.accent_color : 'transparent'}; color:${active ? '#fff' : 'rgba(255,255,255,0.65)'};`;
+          b.addEventListener('click', () => {
+            sl.slotType = val;
+            if (val === 'sunset' && !sl.limitEnabled) {
+              sl.limitType = 'latest';
+              sl.limitTime = '21:30';
+            } else if (val === 'sunrise' && !sl.limitEnabled) {
+              sl.limitType = 'earliest';
+              sl.limitTime = '07:00';
+            }
+            this._draft.editingSlot = null;
             this._render();
           });
-
-          timeGrp.append(dash, btnStop);
-        }
-
-        topRow.appendChild(timeGrp);
+          typePills.appendChild(b);
+        });
+        modeBar.appendChild(typePills);
 
         if (d.planSlots.length > 1) {
           const btnDel = document.createElement('button');
@@ -1109,32 +1181,187 @@ class GlassSchedulerCard extends HTMLElement {
             this._draft.planSlots.splice(idx, 1);
             this._render();
           });
-          topRow.appendChild(btnDel);
+          modeBar.appendChild(btnDel);
         }
-        card.appendChild(topRow);
+        card.appendChild(modeBar);
 
-        if (isEditingStart || (isEditingStop && btnStop)) {
-          const fieldKey = isEditingStart ? 'start' : 'stop';
-          const targetBtn = isEditingStart ? btnStart : btnStop;
-          const parts = (sl[fieldKey] || '07:00').split(':');
-          let curH = parseInt(parts[0], 10) || 0;
-          let curM = parseInt(parts[1], 10) || 0;
+        if (sType === 'fixed') {
+          const timeGrp = document.createElement('div');
+          timeGrp.className = 'plan-time-group';
 
-          const updateTimeStr = () => {
-            sl[fieldKey] = `${String(curH).padStart(2, '0')}:${String(curM).padStart(2, '0')}`;
-            targetBtn.textContent = sl[fieldKey];
+          const isEditingStart = d.editingSlot?.idx === idx && d.editingSlot?.field === 'start';
+          const isEditingStop = d.editingSlot?.idx === idx && d.editingSlot?.field === 'stop';
+
+          const btnStart = document.createElement('button');
+          btnStart.className = `plan-time-btn ${isEditingStart ? 'active' : ''}`;
+          btnStart.textContent = sl.start;
+          btnStart.addEventListener('click', () => {
+            this._draft.editingSlot = isEditingStart ? null : { idx, field: 'start' };
+            this._render();
+          });
+
+          timeGrp.appendChild(btnStart);
+
+          let btnStop = null;
+          if (!d.planNoStop) {
+            const dash = document.createElement('span');
+            dash.textContent = '–';
+
+            btnStop = document.createElement('button');
+            btnStop.className = `plan-time-btn ${isEditingStop ? 'active' : ''}`;
+            btnStop.textContent = sl.stop;
+            btnStop.addEventListener('click', () => {
+              this._draft.editingSlot = isEditingStop ? null : { idx, field: 'stop' };
+              this._render();
+            });
+
+            timeGrp.append(dash, btnStop);
+          }
+
+          card.appendChild(timeGrp);
+
+          if (isEditingStart || (isEditingStop && btnStop)) {
+            const fieldKey = isEditingStart ? 'start' : 'stop';
+            const targetBtn = isEditingStart ? btnStart : btnStop;
+            const parts = (sl[fieldKey] || '07:00').split(':');
+            let curH = parseInt(parts[0], 10) || 0;
+            let curM = parseInt(parts[1], 10) || 0;
+
+            const updateTimeStr = () => {
+              sl[fieldKey] = `${String(curH).padStart(2, '0')}:${String(curM).padStart(2, '0')}`;
+              targetBtn.textContent = sl[fieldKey];
+            };
+
+            const slotWheel = createScrollWheel(
+              curH,
+              curM,
+              val => { curH = val; updateTimeStr(); },
+              val => { curM = val; updateTimeStr(); }
+            );
+            slotWheel.style.marginBottom = '2px';
+            card.appendChild(slotWheel);
+          }
+        } else {
+          const sunRow = document.createElement('div');
+          sunRow.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 0;';
+
+          const offControls = document.createElement('div');
+          offControls.style.cssText = 'display:flex; align-items:center; gap:8px;';
+
+          const btnMinus = document.createElement('button');
+          btnMinus.type = 'button';
+          btnMinus.className = 'sun-step-btn';
+          btnMinus.textContent = '−';
+
+          const offLbl = document.createElement('span');
+          offLbl.style.cssText = 'font-size:15px; font-weight:700; min-width:68px; text-align:center;';
+          const updOff = () => {
+            const v = sl.sunOffset || 0;
+            offLbl.textContent = v === 0 ? '0 min' : `${v > 0 ? '+' : ''}${v} min`;
           };
+          updOff();
 
-          const slotWheel = createScrollWheel(
-            curH,
-            curM,
-            val => { curH = val; updateTimeStr(); },
-            val => { curM = val; updateTimeStr(); }
-          );
-          slotWheel.style.marginBottom = '2px';
-          card.appendChild(slotWheel);
+          const btnPlus = document.createElement('button');
+          btnPlus.type = 'button';
+          btnPlus.className = 'sun-step-btn';
+          btnPlus.textContent = '+';
+
+          btnMinus.addEventListener('click', () => {
+            sl.sunOffset = Math.max(-180, (sl.sunOffset || 0) - 5);
+            updOff();
+          });
+          btnPlus.addEventListener('click', () => {
+            sl.sunOffset = Math.min(180, (sl.sunOffset || 0) + 5);
+            updOff();
+          });
+
+          offControls.append(btnMinus, offLbl, btnPlus);
+
+          const quickGrp = document.createElement('div');
+          quickGrp.style.cssText = 'display:flex; gap:4px;';
+          [-15, 0, 15].forEach(q => {
+            const qb = document.createElement('button');
+            qb.type = 'button';
+            qb.className = 'sun-quick-btn';
+            qb.textContent = q === 0 ? '0' : (q > 0 ? `+${q}` : `${q}`);
+            qb.addEventListener('click', () => {
+              sl.sunOffset = q === 0 ? 0 : Math.max(-180, Math.min(180, (sl.sunOffset || 0) + q));
+              updOff();
+            });
+            quickGrp.appendChild(qb);
+          });
+
+
+          sunRow.append(offControls, quickGrp);
+          card.appendChild(sunRow);
+
+          const limRow = document.createElement('div');
+          limRow.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; background:rgba(0,0,0,0.18); padding:8px 10px; border-radius:10px;';
+
+          const limLeft = document.createElement('div');
+          limLeft.style.cssText = 'display:flex; align-items:center; gap:6px; flex:1;';
+
+          const limChk = document.createElement('input');
+          limChk.type = 'checkbox';
+          limChk.checked = !!sl.limitEnabled;
+          limChk.style.cssText = 'width:16px; height:16px; cursor:pointer;';
+          limChk.addEventListener('change', e => {
+            sl.limitEnabled = e.target.checked;
+            this._draft.editingSlot = e.target.checked ? { idx, field: 'limit' } : null;
+            this._render();
+          });
+
+          const limSel = document.createElement('select');
+          limSel.className = 'ed-select';
+          limSel.style.cssText = 'margin-bottom:0; padding:4px 8px; font-size:12px; border-radius:8px; width:auto;';
+          [['earliest', 'Frühestens um'], ['latest', 'Spätestens um']].forEach(([v, t]) => {
+            const o = document.createElement('option');
+            o.value = v;
+            o.textContent = t;
+            limSel.appendChild(o);
+          });
+          limSel.value = sl.limitType || (sType === 'sunset' ? 'latest' : 'earliest');
+          limSel.addEventListener('change', e => {
+            sl.limitType = e.target.value;
+            if (!sl.limitEnabled) sl.limitEnabled = true;
+            this._render();
+          });
+
+          limLeft.append(limChk, limSel);
+
+          const isEditingLim = d.editingSlot?.idx === idx && d.editingSlot?.field === 'limit';
+          const btnLim = document.createElement('button');
+          btnLim.type = 'button';
+          btnLim.className = `plan-time-btn ${isEditingLim ? 'active' : ''}`;
+          btnLim.style.cssText = `padding:5px 10px; font-size:14px; opacity:${sl.limitEnabled ? '1' : '0.45'};`;
+          btnLim.textContent = sl.limitTime || '07:00';
+          btnLim.addEventListener('click', () => {
+            if (!sl.limitEnabled) sl.limitEnabled = true;
+            this._draft.editingSlot = isEditingLim ? null : { idx, field: 'limit' };
+            this._render();
+          });
+
+          limRow.append(limLeft, btnLim);
+          card.appendChild(limRow);
+
+          if (sl.limitEnabled && isEditingLim) {
+            const parts = (sl.limitTime || '07:00').split(':');
+            let curH = parseInt(parts[0], 10) || 0;
+            let curM = parseInt(parts[1], 10) || 0;
+            const updLim = () => {
+              sl.limitTime = `${String(curH).padStart(2, '0')}:${String(curM).padStart(2, '0')}`;
+              btnLim.textContent = sl.limitTime;
+            };
+            const limWheel = createScrollWheel(
+              curH,
+              curM,
+              v => { curH = v; updLim(); },
+              v => { curM = v; updLim(); }
+            );
+            limWheel.style.marginBottom = '2px';
+            card.appendChild(limWheel);
+          }
         }
-
         const slotAct = actions.find(a => a.id === sl.actionId) || actions[0];
         const selSlotAct = document.createElement('select');
         selSlotAct.className = 'ed-select';
@@ -1208,8 +1435,13 @@ class GlassSchedulerCard extends HTMLElement {
         const nextStart = last ? (d.planNoStop ? last.start : last.stop) : '18:00';
         const firstAct = actions[0] || {};
         this._draft.planSlots.push({
+          slotType: 'fixed',
           start: nextStart,
           stop: '22:00',
+          sunOffset: 0,
+          limitEnabled: false,
+          limitType: 'earliest',
+          limitTime: '07:00',
           actionId: firstAct.id || '',
           paramValue: firstAct.default ?? null
         });
@@ -1219,6 +1451,7 @@ class GlassSchedulerCard extends HTMLElement {
       modal.appendChild(btnAddSlot);
     } else if (d.timeMode === 'fixed') {
       const wheelBox = document.createElement('div');
+
 
       wheelBox.className = 'wheel-box';
       const hl = document.createElement('div');
