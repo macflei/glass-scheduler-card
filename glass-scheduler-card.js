@@ -1,0 +1,1346 @@
+class GlassSchedulerCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this._config = {};
+    this._hass = null;
+    this._draft = null;
+    this._renderedHash = '';
+    this._activeFilter = 'all';
+  }
+
+  setConfig(config) {
+    this._config = {
+      title: config.title || 'Schaltuhren',
+      include: config.include || ['cover', 'light', 'switch', 'climate', 'number', 'input_number', 'scene', 'script', 'fan', 'select', 'input_select', 'media_player'],
+      exclude: config.exclude || [],
+      transparent: config.transparent || false,
+      height: config.height || '624px',
+      accent_color: config.accent_color || '#0A84FF',
+      ...config
+    };
+    this._renderedHash = '';
+    if (this._hass) this._render();
+  }
+
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._config || this._draft) return;
+
+    const schedules = this._getSchedules();
+    const hash = schedules.map(s => `${s.entity_id}:${s.state}:${s.attributes.friendly_name}:${JSON.stringify(s.attributes.weekdays)}:${JSON.stringify(s.attributes.timeslots)}:${s.attributes.next_trigger}`).join('|');
+
+    if (hash !== this._renderedHash) {
+      this._renderedHash = hash;
+      this._render();
+    }
+  }
+
+
+  _matchesFilter(entityId) {
+    const domain = entityId.split('.')[0];
+    const inc = this._config.include;
+    const exc = this._config.exclude;
+
+    const isExcluded = exc.some(pattern => this._wildcardMatch(entityId, pattern) || domain === pattern);
+    if (isExcluded) return false;
+
+    if (!inc || inc.length === 0) return true;
+    return inc.some(pattern => this._wildcardMatch(entityId, pattern) || domain === pattern);
+  }
+
+  _wildcardMatch(str, pattern) {
+    if (!pattern.includes('*')) return str === pattern;
+    const regex = new RegExp('^' + pattern.split('*').map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
+    return regex.test(str);
+  }
+
+  _getSchedules() {
+    if (!this._hass) return [];
+    return Object.values(this._hass.states)
+      .filter(stateObj => {
+        if (!stateObj.entity_id.startsWith('switch.schedule_')) return false;
+        const entities = stateObj.attributes.entities || [];
+        if (entities.length === 0) return true;
+        return entities.some(e => this._matchesFilter(e));
+      })
+      .sort((a, b) => (a.attributes.friendly_name || a.entity_id).localeCompare(b.attributes.friendly_name || b.entity_id));
+  }
+
+  _getTargetEntities() {
+    if (!this._hass) return [];
+    return Object.values(this._hass.states)
+      .filter(s => !s.entity_id.startsWith('switch.schedule_') && this._matchesFilter(s.entity_id))
+      .sort((a, b) => (a.attributes.friendly_name || a.entity_id).localeCompare(b.attributes.friendly_name || b.entity_id));
+  }
+  _parseSchedule(stateObj) {
+    const attr = stateObj.attributes || {};
+    const rawSlots = Array.isArray(attr.timeslots) ? attr.timeslots : [];
+    const rawActions = Array.isArray(attr.actions) ? attr.actions : [];
+    const weekdays = attr.weekdays || ['daily'];
+    const activeDays = this._weekdaysToArray(weekdays);
+
+    const isMultiSlot = rawSlots.length > 1 || (typeof rawSlots[0] === 'string' && rawSlots[0].includes(' - '));
+
+    let planSlots = [];
+    if (rawSlots.length > 0) {
+      rawSlots.forEach((s, idx) => {
+        let start = '07:00';
+        let stop = '16:00';
+        let act = {};
+
+        if (typeof s === 'string') {
+          const parts = s.split(' - ');
+          start = (parts[0] || '07:00').trim().slice(0, 5);
+          stop = (parts[1] || '16:00').trim().slice(0, 5);
+          act = rawActions[idx] || rawActions[0] || {};
+        } else if (typeof s === 'object' && s !== null) {
+          start = String(s.start || '07:00').slice(0, 5);
+          stop = String(s.stop || '16:00').slice(0, 5);
+          act = (Array.isArray(s.actions) && s.actions[0]) ? s.actions[0] : (rawActions[idx] || {});
+        }
+
+        planSlots.push({
+          start,
+          stop,
+          service: act.service || '',
+          serviceData: act.service_data || act.data || {}
+        });
+      });
+    }
+
+    const firstSlot = rawSlots[0];
+    const slotObj = (typeof firstSlot === 'object' && firstSlot !== null) ? firstSlot : {};
+    const firstAction = (Array.isArray(slotObj.actions) && slotObj.actions[0]) ? slotObj.actions[0] : (rawActions[0] || {});
+
+    let rawStart = (typeof firstSlot === 'string')
+      ? firstSlot.split(' - ')[0].trim()
+      : (slotObj.start ?? attr.start ?? attr.time ?? null);
+
+    let timeMode = isMultiSlot ? 'plan' : 'fixed';
+    let hour = 8;
+    let minute = 0;
+    let sunOffset = 0;
+
+    if (!isMultiSlot && typeof rawStart === 'string' && rawStart.length > 0) {
+      const lower = rawStart.toLowerCase();
+      if (lower.includes('sunrise')) {
+        timeMode = 'sunrise';
+        sunOffset = this._parseOffsetMinutes(lower);
+      } else if (lower.includes('sunset')) {
+        timeMode = 'sunset';
+        sunOffset = this._parseOffsetMinutes(lower);
+      } else if (rawStart.includes(':')) {
+        const parts = rawStart.split(':');
+        hour = parseInt(parts[0], 10) || 0;
+        minute = parseInt(parts[1], 10) || 0;
+      }
+    } else if (!isMultiSlot && attr.next_trigger) {
+      const dt = new Date(attr.next_trigger);
+      if (!isNaN(dt.getTime())) {
+        hour = dt.getHours();
+        minute = dt.getMinutes();
+      }
+    }
+
+    const targetEntity = firstAction.entity_id || (Array.isArray(attr.entities) && attr.entities[0]) || '';
+
+    return {
+      entity_id: stateObj.entity_id,
+      name: (attr.friendly_name || stateObj.entity_id.replace('switch.schedule_', '')).replace(/^Scheduler\s+/i, ''),
+      enabled: stateObj.state === 'on',
+      timeMode,
+      hour,
+      minute,
+      sunOffset,
+      activeDays,
+      targetEntity,
+      service: firstAction.service || '',
+      serviceData: firstAction.service_data || firstAction.data || {},
+      planSlots,
+      nextTrigger: attr.next_trigger || null
+    };
+  }
+
+  _parseOffsetMinutes(str) {
+    const match = str.match(/([+-])(\d{2}):(\d{2})/);
+    if (!match) return 0;
+    const sign = match[1] === '-' ? -1 : 1;
+    const mins = parseInt(match[2], 10) * 60 + parseInt(match[3], 10);
+    return sign * mins;
+  }
+
+  _formatSunTimeString(mode, offsetMins) {
+    const sign = offsetMins < 0 ? '-' : '+';
+    const abs = Math.abs(offsetMins);
+    const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+    const mm = String(abs % 60).padStart(2, '0');
+    return `${mode}${sign}${hh}:${mm}:00`;
+  }
+
+  _weekdaysToArray(weekdays) {
+    const list = Array.isArray(weekdays) ? weekdays : [String(weekdays || 'daily')];
+    if (list.includes('daily')) return [true, true, true, true, true, true, true];
+    if (list.includes('workday') || list.includes('workdays')) return [true, true, true, true, true, false, false];
+    if (list.includes('weekend')) return [false, false, false, false, false, true, true];
+    const codes = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+    return codes.map(c => list.includes(c));
+  }
+
+  _arrayToWeekdays(arr) {
+    const codes = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+    const selected = codes.filter((_, i) => arr[i]);
+    if (selected.length === 7) return ['daily'];
+    if (selected.length === 5 && arr[0] && arr[1] && arr[2] && arr[3] && arr[4]) return ['workday'];
+    if (selected.length === 2 && arr[5] && arr[6]) return ['weekend'];
+    return selected.length > 0 ? selected : ['daily'];
+  }
+
+  _formatActionBadge(parsed) {
+    const targetState = this._hass?.states[parsed.targetEntity];
+    const targetName = targetState?.attributes?.friendly_name || parsed.targetEntity;
+    if (parsed.timeMode === 'plan' && parsed.planSlots.length > 0) {
+      return `${targetName} • ${parsed.planSlots.length} Zeitabschnitte`;
+    }
+    const srv = parsed.service.split('.').pop();
+    const d = parsed.serviceData || {};
+
+    let actionText = srv;
+    if (srv === 'open_cover') actionText = 'Öffnen';
+    else if (srv === 'close_cover') actionText = 'Schließen';
+    else if (srv === 'stop_cover') actionText = 'Stopp';
+    else if (srv === 'set_cover_position') actionText = `Position ${d.position ?? ''}%`;
+    else if (srv === 'set_cover_tilt_position') actionText = `Lamelle ${d.tilt_position ?? ''}%`;
+    else if (srv === 'turn_on') actionText = d.brightness_pct ? `Ein (${d.brightness_pct}%)` : 'Einschalten';
+    else if (srv === 'turn_off') actionText = 'Ausschalten';
+    else if (srv === 'set_temperature') actionText = `${d.temperature ?? ''} °C${d.hvac_mode ? ' • ' + d.hvac_mode : ''}`;
+    else if (srv === 'set_hvac_mode') actionText = `Modus: ${d.hvac_mode ?? ''}`;
+    else if (srv === 'set_value') actionText = `Wert: ${d.value ?? ''}`;
+    else if (srv === 'select_option') actionText = `Auswahl: ${d.option ?? ''}`;
+    else if (srv === 'set_percentage') actionText = `Stufe ${d.percentage ?? ''}%`;
+    else if (srv === 'media_play') actionText = 'Abspielen';
+    else if (srv === 'media_pause') actionText = 'Pause';
+    else if (srv === 'media_stop') actionText = 'Stopp';
+    else if (parsed.targetEntity.startsWith('scene.')) actionText = 'Szene aktivieren';
+    else if (parsed.targetEntity.startsWith('script.')) actionText = 'Skript starten';
+
+    return `${targetName} • ${actionText}`;
+  }
+
+
+  
+  _formatNextTrigger(parsed) {
+    if (!parsed.enabled) return 'Deaktiviert';
+    if (!parsed.nextTrigger) return '';
+    const dt = new Date(parsed.nextTrigger);
+    if (isNaN(dt.getTime())) return '';
+
+    const now = new Date();
+    const diffMs = dt - now;
+    if (diffMs < 0) return '';
+
+    const diffMins = Math.round(diffMs / 60000);
+    const diffHours = Math.round(diffMs / 3600000);
+
+    // Unter 6 Stunden: "In X Min." oder "In X Stunden"
+    if (diffMins < 60) return `⏱ In ${Math.max(1, diffMins)} Min.`;
+    if (diffHours < 6) return `⏱ In ${diffHours} ${diffHours === 1 ? 'Stunde' : 'Stunden'}`;
+
+    const timeStr = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const targetDay = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+    const dayDiff = Math.round((targetDay - today) / 86400000);
+
+    if (dayDiff === 0) return `⏱ Heute um ${timeStr}`;
+    if (dayDiff === 1) return `⏱ Morgen um ${timeStr}`;
+    const days = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+    return `⏱ ${days[dt.getDay()]} um ${timeStr}`;
+  }
+
+  _getActionsForEntity(entityId) {
+    if (!entityId) return [];
+    const domain = entityId.split('.')[0];
+    if (domain === 'cover') {
+      return [
+        { id: 'cover.open_cover', label: 'Öffnen', param: null },
+        { id: 'cover.close_cover', label: 'Schließen', param: null },
+        { id: 'cover.set_cover_position', label: 'Position (%)', param: 'position', min: 0, max: 100, step: 5, default: 50, unit: '%' },
+        { id: 'cover.set_cover_tilt_position', label: 'Lamelle (%)', param: 'tilt_position', min: 0, max: 100, step: 5, default: 50, unit: '%' }
+      ];
+    }
+    if (domain === 'light') {
+      return [
+        { id: 'light.turn_on', label: 'Einschalten', param: 'brightness_pct', min: 5, max: 100, step: 5, default: 100, unit: '%', optional: true },
+        { id: 'light.turn_off', label: 'Ausschalten', param: null }
+      ];
+    }
+    if (domain === 'switch') {
+      return [
+        { id: 'switch.turn_on', label: 'Einschalten', param: null },
+        { id: 'switch.turn_off', label: 'Ausschalten', param: null }
+      ];
+    }
+    if (domain === 'climate') {
+      return [
+        { id: 'climate.set_temperature', label: 'Soll-Temperatur (°C)', param: 'temperature', min: 16, max: 30, step: 0.5, default: 21, unit: '°C' },
+        { id: 'climate.set_hvac_mode_cool', label: 'Kühlen', service: 'climate.set_hvac_mode', fixedData: { hvac_mode: 'cool' } },
+        { id: 'climate.set_hvac_mode_heat', label: 'Heizen', service: 'climate.set_hvac_mode', fixedData: { hvac_mode: 'heat' } },
+        { id: 'climate.set_hvac_mode_off', label: 'Ausschalten', service: 'climate.set_hvac_mode', fixedData: { hvac_mode: 'off' } }
+      ];
+    }
+    if (domain === 'number' || domain === 'input_number') {
+      const st = this._hass?.states[entityId];
+      return [
+        {
+          id: `${domain}.set_value`,
+          label: 'Sollwert setzen',
+          param: 'value',
+          min: st?.attributes?.min ?? 0,
+          max: st?.attributes?.max ?? 100,
+          step: st?.attributes?.step ?? 1,
+          default: parseFloat(st?.state) || 0,
+          unit: st?.attributes?.unit_of_measurement || ''
+        }
+      ];
+    }
+    if (domain === 'scene') {
+      return [{ id: 'scene.turn_on', label: 'Szene aktivieren', param: null }];
+    }
+    if (domain === 'script') {
+      return [{ id: 'script.turn_on', label: 'Skript starten', param: null }];
+    }
+    if (domain === 'fan') {
+      return [
+        { id: 'fan.turn_on', label: 'Einschalten', param: null },
+        { id: 'fan.turn_off', label: 'Ausschalten', param: null },
+        { id: 'fan.set_percentage', label: 'Lüfterstufe (%)', param: 'percentage', min: 10, max: 100, step: 10, default: 50, unit: '%' }
+      ];
+    }
+    if (domain === 'select' || domain === 'input_select') {
+      const st = this._hass?.states[entityId];
+      const opts = st?.attributes?.options || [];
+      return opts.map(opt => ({
+        id: `${domain}.select_option_${opt}`,
+        label: opt,
+        service: `${domain}.select_option`,
+        fixedData: { option: opt }
+      }));
+    }
+    if (domain === 'media_player') {
+      return [
+        { id: 'media_player.media_play', label: 'Abspielen / Play', param: null },
+        { id: 'media_player.media_pause', label: 'Pause', param: null },
+        { id: 'media_player.turn_off', label: 'Ausschalten', param: null }
+      ];
+    }
+    return [{ id: 'homeassistant.turn_on', label: 'Einschalten', param: null }];
+  }
+
+  _openEditor(stateObj = null) {
+    const targets = this._getTargetEntities();
+    if (stateObj) {
+      const parsed = this._parseSchedule(stateObj);
+      const targetEntity = parsed.targetEntity || (targets[0]?.entity_id || '');
+      const actions = this._getActionsForEntity(targetEntity);
+
+      const matchAct = (srv, sData) => {
+        let m = actions.find(a => (a.service || a.id) === srv);
+        if (srv === 'climate.set_hvac_mode' && sData?.hvac_mode) {
+          m = actions.find(a => a.fixedData?.hvac_mode === sData.hvac_mode) || m;
+        }
+        if (srv?.endsWith('.select_option') && sData?.option) {
+          m = actions.find(a => a.fixedData?.option === sData.option) || m;
+        }
+        if (!m && actions.length > 0) m = actions[0];
+        const pVal = m?.param ? (sData?.[m.param] ?? m.default) : null;
+        return { actionId: m?.id || '', paramValue: pVal };
+      };
+
+      const singleMatch = matchAct(parsed.service, parsed.serviceData);
+      const draftPlanSlots = (parsed.planSlots || []).map(sl => {
+        const m = matchAct(sl.service, sl.serviceData);
+        return {
+          start: sl.start || '07:00',
+          stop: sl.stop || '16:00',
+          actionId: m.actionId,
+          paramValue: m.paramValue
+        };
+      });
+
+      if (draftPlanSlots.length === 0) {
+        const firstAct = actions[0] || {};
+        draftPlanSlots.push({ start: '07:00', stop: '16:00', actionId: firstAct.id || '', paramValue: firstAct.default ?? null });
+      }
+
+      this._draft = {
+        isNew: false,
+        entity_id: parsed.entity_id,
+        name: parsed.name,
+        timeMode: parsed.timeMode,
+        hour: parsed.hour,
+        minute: parsed.minute,
+        sunOffset: parsed.sunOffset,
+        activeDays: [...parsed.activeDays],
+        repeatPreset: 'custom',
+        targetEntity,
+        actionId: singleMatch.actionId,
+        paramValue: singleMatch.paramValue,
+        planSlots: draftPlanSlots
+      };
+    } else {
+      const defaultTarget = targets[0]?.entity_id || '';
+      const actions = this._getActionsForEntity(defaultTarget);
+      const firstAct = actions[0] || {};
+      this._draft = {
+        isNew: true,
+        entity_id: null,
+        name: '',
+        timeMode: 'fixed',
+        hour: 7,
+        minute: 30,
+        sunOffset: 0,
+        activeDays: [true, true, true, true, true, false, false],
+        repeatPreset: 'workdays',
+        targetEntity: defaultTarget,
+        actionId: firstAct.id || '',
+        paramValue: firstAct.default ?? null,
+        planSlots: [
+          { start: '07:00', stop: '16:00', actionId: firstAct.id || '', paramValue: firstAct.default ?? null },
+          { start: '16:00', stop: '21:00', actionId: firstAct.id || '', paramValue: firstAct.default ?? null }
+        ]
+      };
+    }
+    this._render();
+  }
+
+  _closeEditor() {
+    this._draft = null;
+    document.getElementById('glass-scheduler-global-modal')?.remove();
+    this._render();
+  }
+
+  async _saveDraft() {
+    if (!this._draft || !this._hass) return;
+    const d = this._draft;
+
+    const liveInput = document.querySelector('#glass-scheduler-global-modal .ed-input');
+    if (liveInput) d.name = liveInput.value;
+
+
+    const actions = this._getActionsForEntity(d.targetEntity);
+    const buildActionObj = (actionId, paramVal) => {
+      const actObj = actions.find(a => a.id === actionId) || actions[0];
+      const realService = actObj?.service || actObj?.id || 'homeassistant.turn_on';
+      const serviceData = { ...(actObj?.fixedData || {}) };
+      if (actObj?.param && paramVal !== null && paramVal !== '') {
+        serviceData[actObj.param] = Number(paramVal);
+      }
+      return {
+        entity_id: d.targetEntity,
+        service: realService,
+        service_data: serviceData
+      };
+    };
+
+    let timeslotsPayload = [];
+    if (d.timeMode === 'plan') {
+      timeslotsPayload = d.planSlots.map(sl => ({
+        start: sl.start.length === 5 ? `${sl.start}:00` : sl.start,
+        stop: sl.stop === '00:00' ? '23:59:59' : (sl.stop.length === 5 ? `${sl.stop}:00` : sl.stop),
+        actions: [buildActionObj(sl.actionId, sl.paramValue)]
+      }));
+    } else {
+      let startStr = `${String(d.hour).padStart(2, '0')}:${String(d.minute).padStart(2, '0')}:00`;
+      if (d.timeMode === 'sunrise' || d.timeMode === 'sunset') {
+        startStr = this._formatSunTimeString(d.timeMode, d.sunOffset);
+      }
+      timeslotsPayload = [
+        {
+          start: startStr,
+          actions: [buildActionObj(d.actionId, d.paramValue)]
+        }
+      ];
+    }
+
+    const weekdays = d.repeatPreset === 'once' ? ['daily'] : this._arrayToWeekdays(d.activeDays);
+    const targetName = this._hass.states[d.targetEntity]?.attributes?.friendly_name || d.targetEntity;
+    const firstActLabel = (actions.find(a => a.id === d.actionId) || actions[0])?.label || '';
+    const finalName = d.name.trim() || (d.timeMode === 'plan' ? `${targetName} (Zeitplan)` : `${targetName} (${firstActLabel})`);
+
+    const payload = {
+      name: finalName,
+      weekdays: weekdays,
+      timeslots: timeslotsPayload,
+      repeat_type: d.repeatPreset === 'once' ? 'single' : 'repeat'
+    };
+
+    try {
+      if (d.isNew) {
+        await this._hass.callService('scheduler', 'add', payload);
+      } else {
+        const wasDisabled = this._hass.states[d.entity_id]?.state === 'off';
+        await this._hass.callService('scheduler', 'add', payload);
+        await this._hass.callService('scheduler', 'remove', {
+          entity_id: d.entity_id
+        });
+        if (wasDisabled) {
+          setTimeout(() => {
+            const newSlug = 'switch.schedule_' + finalName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+            if (this._hass.states[newSlug]) {
+              this._hass.callService('switch', 'turn_off', { entity_id: newSlug });
+            }
+          }, 600);
+        }
+      }
+
+      this._draft = null;
+      document.getElementById('glass-scheduler-global-modal')?.remove();
+      this._renderedHash = '';
+      this._render();
+    } catch (err) {
+      alert(`Fehler beim Speichern des Zeitplans:\n${err?.message || JSON.stringify(err)}`);
+    }
+  }
+
+
+
+  async _deleteDraft() {
+    if (!this._draft || this._draft.isNew || !this._hass) return;
+    await this._hass.callService('scheduler', 'remove', {
+      entity_id: this._draft.entity_id
+    });
+    this._draft = null;
+    this._renderedHash = '';
+    this._render();
+  }
+
+  _toggleSchedule(entityId, e) {
+    e.stopPropagation();
+    if (!this._hass) return;
+    this._hass.callService('switch', 'toggle', { entity_id: entityId });
+  }
+  _getStyles() {
+    return `
+      :host { display: block; height: 100%; min-height: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #fff; user-select: none; }
+      * { box-sizing: border-box; }
+      .card {
+        position: relative; border-radius: 24px; height: ${this._config.height}; min-height: 0;
+        display: flex; flex-direction: column; overflow: hidden;
+        ${this._config.transparent
+          ? 'background: transparent; box-shadow: none; padding: 0;'
+          : 'background: linear-gradient(180deg, rgba(32, 37, 48, 0.85) 0%, rgba(20, 24, 34, 0.92) 100%); backdrop-filter: blur(24px); box-shadow: inset 0 1px 0 0 rgba(255,255,255,0.16), inset 0 0 0 1px rgba(255,255,255,0.05), 0 12px 30px rgba(0,0,0,0.45); padding: 16px;'}
+      }
+      .header { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 14px 6px; flex-shrink: 0; }
+      .filter-bar {
+        display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 12px;
+        scrollbar-width: none; -ms-overflow-style: none;
+      }
+      .filter-bar::-webkit-scrollbar { display: none; }
+      .filter-pill {
+        flex-shrink: 0; padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+        background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.08);
+        color: rgba(255,255,255,0.72); cursor: pointer; transition: all 0.15s ease;
+      }
+      .filter-pill.active {
+        background: ${this._config.accent_color}; border-color: ${this._config.accent_color};
+        color: #fff; box-shadow: 0 3px 10px rgba(10,132,255,0.35);
+      }
+      .title { font-size: 20px; font-weight: 600; letter-spacing: 0.3px; }
+      .add-btn {
+        width: 36px; height: 36px; border-radius: 50%; border: none; color: #fff; font-size: 22px; cursor: pointer;
+        background: linear-gradient(180deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.04) 100%);
+        box-shadow: inset 0 1px 0 0 rgba(255,255,255,0.25), 0 4px 10px rgba(0,0,0,0.35);
+        display: flex; align-items: center; justify-content: center;
+      }
+      .add-btn:hover { background: ${this._config.accent_color}; }
+      .list { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 2px 2px 8px 2px; scrollbar-width: none; }
+      .list::-webkit-scrollbar { display: none; }
+      .alarm-item {
+        display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-radius: 20px;
+        background: linear-gradient(180deg, rgba(255,255,255,0.06) 0%, rgba(255,255,255,0.015) 100%);
+        box-shadow: inset 0 1px 0 0 rgba(255,255,255,0.18), inset 0 0 0 1px rgba(255,255,255,0.05), 0 8px 20px -4px rgba(0,0,0,0.45);
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+
+      .alarm-item.disabled { opacity: 0.55; }
+      .alarm-left { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding-right: 12px; }
+      .alarm-name { font-size: 13px; font-weight: 500; color: rgba(255,255,255,0.72); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .alarm-time { font-size: 34px; font-weight: 600; line-height: 1.05; display: flex; align-items: center; gap: 8px; }
+      .sun-badge { font-size: 18px; font-weight: 500; color: #FFD60A; }
+      .alarm-days { display: flex; gap: 6px; margin-top: 2px; }
+      .day-char { font-size: 11px; font-weight: 700; color: rgba(255,255,255,0.25); }
+      .day-char.active { color: ${this._config.accent_color}; text-shadow: 0 0 8px rgba(10,132,255,0.5); }
+      .alarm-sub { font-size: 12px; color: rgba(255,255,255,0.55); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .switch { position: relative; width: 50px; height: 30px; flex-shrink: 0; }
+      .switch input { opacity: 0; width: 0; height: 0; }
+      .slider { position: absolute; inset: 0; border-radius: 30px; background: rgba(255,255,255,0.14); box-shadow: inset 0 1px 3px rgba(0,0,0,0.5); transition: 0.25s; cursor: pointer; }
+      .slider::before { content: ""; position: absolute; height: 24px; width: 24px; left: 3px; bottom: 3px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,0.4); transition: 0.25s; }
+      input:checked + .slider { background: ${this._config.accent_color}; box-shadow: 0 0 12px rgba(10,132,255,0.5); }
+      input:checked + .slider::before { transform: translateX(20px); }
+      .editor-overlay {
+        position: fixed; inset: 0; z-index: 9999;
+        background: rgba(10, 12, 18, 0.68);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        display: flex; align-items: center; justify-content: center;
+        padding: 20px;
+        animation: popFade 0.18s ease;
+      }
+      .editor-modal {
+        width: 100%; max-width: 440px; max-height: 92%;
+        background: linear-gradient(180deg, rgba(34, 39, 51, 0.96) 0%, rgba(20, 24, 34, 0.98) 100%);
+        border-radius: 26px; padding: 22px;
+        box-shadow:
+          inset 0 1px 0 0 rgba(255, 255, 255, 0.22),
+          inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+          0 24px 60px rgba(0, 0, 0, 0.75);
+        display: flex; flex-direction: column;
+        overflow-y: auto; scrollbar-width: none;
+        animation: popZoom 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      .editor-modal::-webkit-scrollbar { display: none; }
+      @keyframes popFade { from { opacity: 0; } to { opacity: 1; } }
+      @keyframes popZoom { from { opacity: 0; transform: scale(0.94) translateY(8px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+      .ed-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+      .ed-title { font-size: 16px; font-weight: 600; }
+      .del-btn { background: rgba(255,69,58,0.18); border: 1px solid rgba(255,69,58,0.4); color: #FF453A; border-radius: 10px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+      .ed-input { width: 100%; background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; padding: 10px 12px; color: #fff; font-size: 14px; margin-bottom: 14px; outline: none; }
+      .mode-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; background: rgba(255,255,255,0.06); padding: 4px; border-radius: 12px; margin-bottom: 14px; }
+      .mode-tab { border: none; background: transparent; color: rgba(255,255,255,0.65); padding: 7px 4px; border-radius: 9px; font-size: 12px; font-weight: 600; cursor: pointer; }
+      .mode-tab.active { background: ${this._config.accent_color}; color: #fff; }
+      .wheel-box { position: relative; display: flex; justify-content: center; align-items: center; height: 144px; margin-bottom: 14px; background: rgba(255,255,255,0.03); border-radius: 16px; overflow: hidden; }
+      .wheel-highlight { position: absolute; left: 12px; right: 12px; height: 40px; background: rgba(255,255,255,0.09); border-radius: 10px; pointer-events: none; }
+      .wheel-col { width: 72px; height: 144px; overflow-y: scroll; scroll-snap-type: y mandatory; scrollbar-width: none; text-align: center; z-index: 2; }
+      .wheel-col::-webkit-scrollbar { display: none; }
+      .wheel-pad { height: 52px; }
+      .wheel-item { height: 40px; line-height: 40px; font-size: 24px; font-weight: 600; color: rgba(255,255,255,0.35); scroll-snap-align: center; cursor: pointer; }
+      .wheel-item.selected { color: #fff; font-size: 28px; }
+      .wheel-sep { font-size: 26px; font-weight: 700; margin: 0 6px; z-index: 2; }
+      .sun-offset-box { display: flex; align-items: center; justify-content: space-between; height: 144px; background: rgba(255,255,255,0.03); border-radius: 16px; padding: 0 24px; margin-bottom: 14px; }
+      .offset-btn { width: 38px; height: 38px; border-radius: 12px; border: none; background: rgba(255,255,255,0.1); color: #fff; font-size: 18px; font-weight: 700; cursor: pointer; }
+      .offset-val { font-size: 18px; font-weight: 600; text-align: center; }
+      .offset-hint { font-size: 11px; color: rgba(255,255,255,0.55); text-align: center; }
+      .sec-label { font-size: 11px; font-weight: 700; letter-spacing: 0.6px; color: rgba(255,255,255,0.5); text-transform: uppercase; margin: 6px 0 8px 2px; }
+      .preset-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+      .preset-btn { border: none; background: rgba(255,255,255,0.07); color: rgba(255,255,255,0.8); padding: 7px 4px; border-radius: 16px; font-size: 11px; font-weight: 600; cursor: pointer; }
+      .preset-btn.active { background: ${this._config.accent_color}; color: #fff; }
+      .days-row { display: flex; justify-content: space-between; margin-bottom: 14px; }
+      .day-circle { width: 36px; height: 36px; border-radius: 50%; border: none; background: rgba(255,255,255,0.07); color: rgba(255,255,255,0.7); font-size: 13px; font-weight: 700; cursor: pointer; }
+      .day-circle.active { background: ${this._config.accent_color}; color: #fff; box-shadow: 0 0 10px rgba(10,132,255,0.45); }
+      .ed-select { width: 100%; background: #232834; border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; padding: 10px 12px; color: #fff; font-size: 13px; margin-bottom: 10px; outline: none; }
+      .param-row { display: flex; align-items: center; gap: 10px; background: rgba(255,255,255,0.05); padding: 10px 12px; border-radius: 12px; margin-bottom: 12px; }
+      .param-row input[type="range"] { flex: 1; accent-color: ${this._config.accent_color}; }
+      .param-val { font-size: 14px; font-weight: 600; min-width: 52px; text-align: right; }
+      .ed-footer { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: auto; padding-top: 10px; }
+      .btn-cancel, .btn-save { border: none; border-radius: 18px; padding: 11px; font-size: 14px; font-weight: 600; cursor: pointer; }
+      .btn-cancel { background: rgba(255,255,255,0.1); color: #fff; }
+      .plan-slot-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+      .plan-slot-card {
+        background: rgba(255,255,255,0.05); border-radius: 16px; padding: 12px 14px;
+        border: 1px solid rgba(255,255,255,0.07); display: flex; flex-direction: column; gap: 10px;
+      }
+      .plan-slot-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .plan-time-group { display: flex; align-items: center; gap: 8px; flex: 1; font-size: 18px; font-weight: 600; }
+      .plan-time-btn {
+        flex: 1; max-width: 120px; height: 42px;
+        background: rgba(0,0,0,0.38); border: 1px solid rgba(255,255,255,0.16); border-radius: 12px;
+        color: #fff; font-size: 19px; font-weight: 600; letter-spacing: 0.5px;
+        cursor: pointer; transition: all 0.15s ease;
+      }
+      .plan-time-btn.active {
+        background: ${this._config.accent_color}; border-color: ${this._config.accent_color};
+        box-shadow: 0 4px 12px rgba(10,132,255,0.35);
+      }
+      .plan-del-slot {
+        background: rgba(255,69,58,0.18); color: #FF453A; border: none; width: 28px; height: 28px;
+        border-radius: 50%; font-size: 15px; cursor: pointer; display: flex; align-items: center; justify-content: center;
+      }
+      .plan-add-slot {
+        width: 100%; padding: 10px; border-radius: 12px; border: 1px dashed rgba(255,255,255,0.22);
+        background: rgba(255,255,255,0.03); color: #fff; font-size: 13px; font-weight: 500; cursor: pointer; margin-bottom: 14px;
+      }
+      .plan-add-slot:hover { background: rgba(255,255,255,0.08); }
+      .btn-save { background: ${this._config.accent_color}; color: #fff; box-shadow: 0 4px 14px rgba(10,132,255,0.4); }
+    `;
+  }
+
+  _render() {
+    if (!this.shadowRoot) return;
+    const dayLetters = ['M', 'D', 'M', 'D', 'F', 'S', 'S'];
+
+    this.shadowRoot.innerHTML = '';
+    const styleEl = document.createElement('style');
+    styleEl.textContent = this._getStyles();
+    this.shadowRoot.appendChild(styleEl);
+
+    const card = document.createElement('div');
+    card.className = 'card';
+
+    const header = document.createElement('div');
+    header.className = 'header';
+    const title = document.createElement('div');
+    title.className = 'title';
+    title.textContent = this._config.title;
+    const addBtn = document.createElement('button');
+    addBtn.className = 'add-btn';
+    addBtn.textContent = '+';
+    addBtn.addEventListener('click', () => this._openEditor(null));
+    header.append(title, addBtn);
+    card.appendChild(header);
+
+    const allSchedules = this._getSchedules();
+
+    // 1. Intelligente Sortierung: Aktive Uhren oben (nach nächstem Trigger), deaktivierte darunter
+    const sortedSchedules = [...allSchedules].sort((a, b) => {
+      if (a.state !== b.state) return a.state === 'on' ? -1 : 1;
+      const tA = a.attributes?.next_trigger ? new Date(a.attributes.next_trigger).getTime() : Number.MAX_SAFE_INTEGER;
+      const tB = b.attributes?.next_trigger ? new Date(b.attributes.next_trigger).getTime() : Number.MAX_SAFE_INTEGER;
+      if (tA !== tB) return tA - tB;
+      return (a.attributes?.friendly_name || '').localeCompare(b.attributes?.friendly_name || '');
+    });
+
+    // 2. Verfügbare Kategorien automatisch aus den vorhandenen Uhren ermitteln
+    const domainLabels = {
+      cover: 'Rollos',
+      climate: 'Heizung',
+      light: 'Licht',
+      switch: 'Steckdosen',
+      fan: 'Lüftung',
+      media_player: 'Medien',
+      scene: 'Szenen',
+      script: 'Skripte',
+      number: 'Sollwerte',
+      input_number: 'Sollwerte',
+      select: 'Modi',
+      input_select: 'Modi'
+    };
+
+    const presentCategories = new Map();
+    sortedSchedules.forEach(s => {
+      const p = this._parseSchedule(s);
+      const dom = (p.targetEntity || '').split('.')[0];
+      const lbl = domainLabels[dom];
+      if (lbl) presentCategories.set(lbl, dom);
+    });
+
+    // Filter-Leiste anzeigen, sobald mindestens 2 Uhren existieren
+    if (sortedSchedules.length >= 2) {
+      const filterBar = document.createElement('div');
+      filterBar.className = 'filter-bar';
+
+      const filters = [
+        { id: 'all', label: `Alle (${sortedSchedules.length})` },
+        { id: 'active', label: `Aktiv (${sortedSchedules.filter(s => s.state === 'on').length})` }
+      ];
+      presentCategories.forEach((_, lbl) => {
+        filters.push({ id: `cat:${lbl}`, label: lbl });
+      });
+
+      filters.forEach(f => {
+        const pill = document.createElement('button');
+        pill.className = `filter-pill ${this._activeFilter === f.id ? 'active' : ''}`;
+        pill.textContent = f.label;
+        pill.addEventListener('click', () => {
+          this._activeFilter = f.id;
+          this._renderedHash = '';
+          this._render();
+        });
+        filterBar.appendChild(pill);
+      });
+
+      card.appendChild(filterBar);
+    }
+
+    // 3. Uhren nach gewähltem Filter eingrenzen
+    const schedules = sortedSchedules.filter(s => {
+      if (this._activeFilter === 'active') return s.state === 'on';
+      if (this._activeFilter.startsWith('cat:')) {
+        const wantedLabel = this._activeFilter.slice(4);
+        const p = this._parseSchedule(s);
+        const dom = (p.targetEntity || '').split('.')[0];
+        return domainLabels[dom] === wantedLabel;
+      }
+      return true;
+    });
+
+    const list = document.createElement('div');
+    list.className = 'list';
+
+    if (schedules.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'opacity:0.5; text-align:center; padding:40px 10px;';
+      empty.textContent = 'Keine Schaltuhren gefunden. Klicke oben rechts auf +';
+      list.appendChild(empty);
+    } else {
+
+      schedules.forEach(st => {
+        const p = this._parseSchedule(st);
+        const item = document.createElement('div');
+        item.className = `alarm-item ${p.enabled ? '' : 'disabled'}`;
+        item.addEventListener('click', () => this._openEditor(st));
+
+        const left = document.createElement('div');
+        left.className = 'alarm-left';
+
+        const nameEl = document.createElement('div');
+        nameEl.className = 'alarm-name';
+        nameEl.textContent = p.name;
+
+        const timeEl = document.createElement('div');
+        timeEl.className = 'alarm-time';
+        if (p.timeMode === 'plan' && p.planSlots.length > 0) {
+          const firstStart = p.planSlots[0].start;
+          const lastStop = p.planSlots[p.planSlots.length - 1].stop;
+          timeEl.textContent = `📅 ${firstStart} – ${lastStop}`;
+          timeEl.style.fontSize = '24px';
+        } else if (p.timeMode === 'sunrise' || p.timeMode === 'sunset') {
+          const iconSpan = document.createElement('span');
+          iconSpan.textContent = p.timeMode === 'sunrise' ? '🌅' : '🌇';
+          const badgeSpan = document.createElement('span');
+          badgeSpan.className = 'sun-badge';
+          badgeSpan.textContent = p.sunOffset === 0 ? '0 min' : `${p.sunOffset > 0 ? '+' : ''}${p.sunOffset} min`;
+          timeEl.append(iconSpan, badgeSpan);
+        } else {
+          timeEl.textContent = `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`;
+        }
+
+
+        const daysEl = document.createElement('div');
+        daysEl.className = 'alarm-days';
+        dayLetters.forEach((l, idx) => {
+          const dSpan = document.createElement('span');
+          dSpan.className = `day-char ${p.activeDays[idx] ? 'active' : ''}`;
+          dSpan.textContent = l;
+          daysEl.appendChild(dSpan);
+        });
+
+        const subEl = document.createElement('div');
+        subEl.className = 'alarm-sub';
+        subEl.textContent = this._formatActionBadge(p);
+
+        const nextEl = document.createElement('div');
+        nextEl.className = 'alarm-sub';
+        nextEl.style.color = 'rgba(255, 255, 255, 0.78)';
+        nextEl.style.marginTop = '4px';
+        nextEl.textContent = this._formatNextTrigger(p);
+
+        left.append(nameEl, timeEl, daysEl, subEl, nextEl);
+
+        const swLabel = document.createElement('label');
+        swLabel.className = 'switch';
+        swLabel.addEventListener('click', e => e.stopPropagation());
+        const swInput = document.createElement('input');
+        swInput.type = 'checkbox';
+        swInput.checked = p.enabled;
+        swInput.addEventListener('change', () => {
+          const service = swInput.checked ? 'turn_on' : 'turn_off';
+          this._hass.callService('switch', service, { entity_id: p.entity_id });
+        });
+        const swSlider = document.createElement('span');
+        swSlider.className = 'slider';
+        swLabel.append(swInput, swSlider);
+
+        item.append(left, swLabel);
+        list.appendChild(item);
+      });
+    }
+
+    card.appendChild(list);
+    this.shadowRoot.appendChild(card);
+
+    let existingOverlay = document.getElementById('glass-scheduler-global-modal');
+    if (this._draft) {
+      const freshOverlay = this._buildEditorElement();
+      if (existingOverlay) {
+        // Pop-up bleibt stehen: nur den inneren Inhalt ohne Flackern austauschen
+        const oldModal = existingOverlay.querySelector('.editor-modal');
+        const newModal = freshOverlay.querySelector('.editor-modal');
+        if (oldModal && newModal) {
+          newModal.style.animation = 'none';
+          oldModal.replaceWith(newModal);
+        }
+      } else {
+        // Erstes Öffnen: Pop-up neu mit Animation einblenden
+        freshOverlay.id = 'glass-scheduler-global-modal';
+        const modalStyle = document.createElement('style');
+        modalStyle.textContent = this._getStyles();
+        freshOverlay.prepend(modalStyle);
+        document.body.appendChild(freshOverlay);
+      }
+    } else if (existingOverlay) {
+      existingOverlay.remove();
+    }
+
+  }
+
+  _buildEditorElement() {
+    const d = this._draft;
+    const targets = this._getTargetEntities();
+    const actions = this._getActionsForEntity(d.targetEntity);
+    const currentAction = actions.find(a => a.id === d.actionId) || actions[0];
+    const dayLetters = ['M', 'D', 'M', 'D', 'F', 'S', 'S'];
+
+    const overlay = document.createElement('div');
+    overlay.className = 'editor-overlay';
+    overlay.addEventListener('click', e => {
+      e.stopPropagation();
+      if (e.target === overlay) this._closeEditor();
+    });
+    overlay.addEventListener('pointerdown', e => e.stopPropagation());
+    overlay.addEventListener('mousedown', e => e.stopPropagation());
+
+
+    const modal = document.createElement('div');
+    modal.className = 'editor-modal';
+    overlay.appendChild(modal);
+
+
+    const top = document.createElement('div');
+    top.className = 'ed-top';
+    const edTitle = document.createElement('div');
+    edTitle.className = 'ed-title';
+    edTitle.textContent = d.isNew ? 'Neue Schaltuhr' : 'Schaltuhr bearbeiten';
+    top.appendChild(edTitle);
+
+    if (!d.isNew) {
+      const delBtn = document.createElement('button');
+      delBtn.className = 'del-btn';
+      delBtn.textContent = 'Löschen';
+      delBtn.addEventListener('click', () => this._deleteDraft());
+      top.appendChild(delBtn);
+    }
+    modal.appendChild(top);
+
+    const inpName = document.createElement('input');
+    inpName.type = 'text';
+    inpName.className = 'ed-input';
+    inpName.placeholder = 'Name der Schaltuhr';
+    inpName.value = d.name;
+    inpName.addEventListener('input', e => { this._draft.name = e.target.value; });
+    modal.appendChild(inpName);
+
+    const modeTabs = document.createElement('div');
+    modeTabs.className = 'mode-tabs';
+    [['fixed', 'Uhrzeit'], ['sunrise', 'Aufgang'], ['sunset', 'Untergang'], ['plan', 'Zeitplan']].forEach(([m, lbl]) => {
+      const btn = document.createElement('button');
+      btn.className = `mode-tab ${d.timeMode === m ? 'active' : ''}`;
+      btn.textContent = lbl;
+      btn.addEventListener('click', () => { this._draft.timeMode = m; this._render(); });
+      modeTabs.appendChild(btn);
+    });
+    modal.appendChild(modeTabs);
+
+    const buildTargetSelect = () => {
+      const selEntity = document.createElement('select');
+      selEntity.className = 'ed-select';
+      targets.forEach(t => {
+        const opt = document.createElement('option');
+        opt.value = t.entity_id;
+        opt.textContent = t.attributes.friendly_name || t.entity_id;
+        if (t.entity_id === d.targetEntity) opt.selected = true;
+        selEntity.appendChild(opt);
+      });
+      selEntity.addEventListener('change', e => {
+        this._draft.targetEntity = e.target.value;
+        const acts = this._getActionsForEntity(this._draft.targetEntity);
+        this._draft.actionId = acts[0]?.id || '';
+        this._draft.paramValue = acts[0]?.default ?? null;
+        this._draft.planSlots.forEach(sl => {
+          sl.actionId = acts[0]?.id || '';
+          sl.paramValue = acts[0]?.default ?? null;
+        });
+        this._render();
+      });
+      return selEntity;
+    };
+
+    const createScrollWheel = (curHour, curMin, onHourChange, onMinChange) => {
+      const wheelBox = document.createElement('div');
+      wheelBox.className = 'wheel-box';
+      const hl = document.createElement('div');
+      hl.className = 'wheel-highlight';
+      wheelBox.appendChild(hl);
+
+      const makeWheel = (max, currentVal, onSelect) => {
+        const col = document.createElement('div');
+        col.className = 'wheel-col';
+        const padTop = document.createElement('div');
+        padTop.className = 'wheel-pad';
+        col.appendChild(padTop);
+
+        for (let i = 0; i < max; i++) {
+          const it = document.createElement('div');
+          it.className = `wheel-item ${currentVal === i ? 'selected' : ''}`;
+          it.textContent = String(i).padStart(2, '0');
+          it.addEventListener('click', () => {
+            onSelect(i);
+            col.scrollTo({ top: i * 40, behavior: 'smooth' });
+          });
+          col.appendChild(it);
+        }
+
+        const padBot = document.createElement('div');
+        padBot.className = 'wheel-pad';
+        col.appendChild(padBot);
+
+        setTimeout(() => { col.scrollTop = currentVal * 40; }, 0);
+        col.addEventListener('scroll', () => {
+          const idx = Math.round(col.scrollTop / 40);
+          if (idx >= 0 && idx < max) {
+            onSelect(idx);
+            col.querySelectorAll('.wheel-item').forEach((el, k) => el.classList.toggle('selected', k === idx));
+          }
+        });
+        return col;
+      };
+
+      const wHour = makeWheel(24, curHour, onHourChange);
+      const sep = document.createElement('div');
+      sep.className = 'wheel-sep';
+      sep.textContent = ':';
+      const wMin = makeWheel(60, curMin, onMinChange);
+
+      wheelBox.append(wHour, sep, wMin);
+      return wheelBox;
+    };
+
+    if (d.timeMode === 'plan') {
+      const lblDevPlan = document.createElement('div');
+      lblDevPlan.className = 'sec-label';
+      lblDevPlan.textContent = 'Gerät für Zeitplan';
+      modal.appendChild(lblDevPlan);
+      modal.appendChild(buildTargetSelect());
+
+      const lblSlots = document.createElement('div');
+      lblSlots.className = 'sec-label';
+      lblSlots.textContent = 'Zeitabschnitte (antippen zum Einstellen)';
+      modal.appendChild(lblSlots);
+
+      const slotList = document.createElement('div');
+      slotList.className = 'plan-slot-list';
+
+      d.planSlots.forEach((sl, idx) => {
+        const card = document.createElement('div');
+        card.className = 'plan-slot-card';
+
+        const topRow = document.createElement('div');
+        topRow.className = 'plan-slot-top';
+
+        const timeGrp = document.createElement('div');
+        timeGrp.className = 'plan-time-group';
+
+        const isEditingStart = d.editingSlot?.idx === idx && d.editingSlot?.field === 'start';
+        const isEditingStop = d.editingSlot?.idx === idx && d.editingSlot?.field === 'stop';
+
+        const btnStart = document.createElement('button');
+        btnStart.className = `plan-time-btn ${isEditingStart ? 'active' : ''}`;
+        btnStart.textContent = sl.start;
+        btnStart.addEventListener('click', () => {
+          this._draft.editingSlot = isEditingStart ? null : { idx, field: 'start' };
+          this._render();
+        });
+
+        const dash = document.createElement('span');
+        dash.textContent = '–';
+
+        const btnStop = document.createElement('button');
+        btnStop.className = `plan-time-btn ${isEditingStop ? 'active' : ''}`;
+        btnStop.textContent = sl.stop;
+        btnStop.addEventListener('click', () => {
+          this._draft.editingSlot = isEditingStop ? null : { idx, field: 'stop' };
+          this._render();
+        });
+
+        timeGrp.append(btnStart, dash, btnStop);
+        topRow.appendChild(timeGrp);
+
+        if (d.planSlots.length > 1) {
+          const btnDel = document.createElement('button');
+          btnDel.className = 'plan-del-slot';
+          btnDel.textContent = '✕';
+          btnDel.addEventListener('click', () => {
+            this._draft.editingSlot = null;
+            this._draft.planSlots.splice(idx, 1);
+            this._render();
+          });
+          topRow.appendChild(btnDel);
+        }
+        card.appendChild(topRow);
+
+        if (isEditingStart || isEditingStop) {
+          const fieldKey = isEditingStart ? 'start' : 'stop';
+          const targetBtn = isEditingStart ? btnStart : btnStop;
+          const parts = (sl[fieldKey] || '07:00').split(':');
+          let curH = parseInt(parts[0], 10) || 0;
+          let curM = parseInt(parts[1], 10) || 0;
+
+          const updateTimeStr = () => {
+            sl[fieldKey] = `${String(curH).padStart(2, '0')}:${String(curM).padStart(2, '0')}`;
+            targetBtn.textContent = sl[fieldKey];
+          };
+
+          const slotWheel = createScrollWheel(
+            curH,
+            curM,
+            val => { curH = val; updateTimeStr(); },
+            val => { curM = val; updateTimeStr(); }
+          );
+          slotWheel.style.marginBottom = '2px';
+          card.appendChild(slotWheel);
+        }
+
+        const slotAct = actions.find(a => a.id === sl.actionId) || actions[0];
+        const selSlotAct = document.createElement('select');
+        selSlotAct.className = 'ed-select';
+        selSlotAct.style.marginBottom = '0';
+        actions.forEach(a => {
+          const opt = document.createElement('option');
+          opt.value = a.id;
+          opt.textContent = a.label;
+          if (a.id === slotAct?.id) opt.selected = true;
+          selSlotAct.appendChild(opt);
+        });
+        selSlotAct.addEventListener('change', e => {
+          sl.actionId = e.target.value;
+          const act = actions.find(a => a.id === sl.actionId);
+          sl.paramValue = act?.default ?? null;
+          this._render();
+        });
+        card.appendChild(selSlotAct);
+
+        if (slotAct?.param) {
+          const pRow = document.createElement('div');
+          pRow.className = 'param-row';
+          pRow.style.marginBottom = '0';
+          const rng = document.createElement('input');
+          rng.type = 'range';
+          rng.min = slotAct.min;
+          rng.max = slotAct.max;
+          rng.step = slotAct.step;
+          rng.value = sl.paramValue ?? slotAct.default;
+
+          const pVal = document.createElement('div');
+          pVal.className = 'param-val';
+          pVal.textContent = `${rng.value} ${slotAct.unit}`;
+
+          rng.addEventListener('input', e => {
+            sl.paramValue = e.target.value;
+            pVal.textContent = `${e.target.value} ${slotAct.unit}`;
+          });
+          pRow.append(rng, pVal);
+          card.appendChild(pRow);
+        }
+
+        slotList.appendChild(card);
+      });
+
+      modal.appendChild(slotList);
+
+      const btnAddSlot = document.createElement('button');
+      btnAddSlot.className = 'plan-add-slot';
+      btnAddSlot.textContent = '+ Weiteren Zeitabschnitt hinzufügen';
+      btnAddSlot.addEventListener('click', () => {
+        const last = d.planSlots[d.planSlots.length - 1];
+        const nextStart = last ? last.stop : '18:00';
+        const firstAct = actions[0] || {};
+        this._draft.planSlots.push({
+          start: nextStart,
+          stop: '22:00',
+          actionId: firstAct.id || '',
+          paramValue: firstAct.default ?? null
+        });
+        this._draft.editingSlot = { idx: this._draft.planSlots.length - 1, field: 'stop' };
+        this._render();
+      });
+      modal.appendChild(btnAddSlot);
+    } else if (d.timeMode === 'fixed') {
+
+      const wheelBox = document.createElement('div');
+
+      wheelBox.className = 'wheel-box';
+      const hl = document.createElement('div');
+      hl.className = 'wheel-highlight';
+      wheelBox.appendChild(hl);
+
+      const makeWheel = (max, currentVal, onSelect) => {
+        const col = document.createElement('div');
+        col.className = 'wheel-col';
+        const padTop = document.createElement('div');
+        padTop.className = 'wheel-pad';
+        col.appendChild(padTop);
+
+        for (let i = 0; i < max; i++) {
+          const it = document.createElement('div');
+          it.className = `wheel-item ${currentVal === i ? 'selected' : ''}`;
+          it.textContent = String(i).padStart(2, '0');
+          it.addEventListener('click', () => {
+            onSelect(i);
+            col.scrollTo({ top: i * 40, behavior: 'smooth' });
+          });
+          col.appendChild(it);
+        }
+
+        const padBot = document.createElement('div');
+        padBot.className = 'wheel-pad';
+        col.appendChild(padBot);
+
+        setTimeout(() => { col.scrollTop = currentVal * 40; }, 0);
+        col.addEventListener('scroll', () => {
+          const idx = Math.round(col.scrollTop / 40);
+          if (idx >= 0 && idx < max) {
+            onSelect(idx);
+            col.querySelectorAll('.wheel-item').forEach((el, k) => el.classList.toggle('selected', k === idx));
+          }
+        });
+        return col;
+      };
+
+      const wHour = makeWheel(24, d.hour, val => { this._draft.hour = val; });
+      const sep = document.createElement('div');
+      sep.className = 'wheel-sep';
+      sep.textContent = ':';
+      const wMin = makeWheel(60, d.minute, val => { this._draft.minute = val; });
+
+      wheelBox.append(wHour, sep, wMin);
+      modal.appendChild(wheelBox);
+    } else {
+      const sunBox = document.createElement('div');
+      sunBox.className = 'sun-offset-box';
+
+      const btnMinus = document.createElement('button');
+      btnMinus.className = 'offset-btn';
+      btnMinus.textContent = '−1';
+      btnMinus.addEventListener('click', () => { this._draft.sunOffset = Math.max(-180, this._draft.sunOffset - 1); this._render(); });
+
+      const mid = document.createElement('div');
+      const valEl = document.createElement('div');
+      valEl.className = 'offset-val';
+      valEl.textContent = `${d.sunOffset > 0 ? '+' : ''}${d.sunOffset} Min.`;
+      const hintEl = document.createElement('div');
+      hintEl.className = 'offset-hint';
+      hintEl.textContent = d.sunOffset === 0 ? 'Genau zum Ereignis' : d.sunOffset < 0 ? `${Math.abs(d.sunOffset)} Min. davor` : `${d.sunOffset} Min. danach`;
+      mid.append(valEl, hintEl);
+
+      const btnPlus = document.createElement('button');
+      btnPlus.className = 'offset-btn';
+      btnPlus.textContent = '+1';
+      btnPlus.addEventListener('click', () => { this._draft.sunOffset = Math.min(180, this._draft.sunOffset + 1); this._render(); });
+
+      sunBox.append(btnMinus, mid, btnPlus);
+      modal.appendChild(sunBox);
+    }
+
+
+    const lblRep = document.createElement('div');
+    lblRep.className = 'sec-label';
+    lblRep.textContent = 'Wiederholen';
+    modal.appendChild(lblRep);
+
+    const presetRow = document.createElement('div');
+    presetRow.className = 'preset-row';
+    [['once', 'Einmal'], ['workdays', 'Werktage'], ['daily', 'Täglich'], ['weekend', 'Wochenende']].forEach(([pr, lbl]) => {
+      const b = document.createElement('button');
+      b.className = `preset-btn ${d.repeatPreset === pr ? 'active' : ''}`;
+      b.textContent = lbl;
+      b.addEventListener('click', () => {
+        this._draft.repeatPreset = pr;
+        if (pr === 'workdays') this._draft.activeDays = [true, true, true, true, true, false, false];
+        else if (pr === 'daily') this._draft.activeDays = [true, true, true, true, true, true, true];
+        else if (pr === 'weekend') this._draft.activeDays = [false, false, false, false, false, true, true];
+        this._render();
+      });
+      presetRow.appendChild(b);
+    });
+    modal.appendChild(presetRow);
+
+    const daysRow = document.createElement('div');
+    daysRow.className = 'days-row';
+    dayLetters.forEach((l, i) => {
+      const b = document.createElement('button');
+      b.className = `day-circle ${d.activeDays[i] ? 'active' : ''}`;
+      b.textContent = l;
+      b.addEventListener('click', () => {
+        this._draft.activeDays[i] = !this._draft.activeDays[i];
+        this._draft.repeatPreset = 'custom';
+        this._render();
+      });
+      daysRow.appendChild(b);
+    });
+    modal.appendChild(daysRow);
+
+    if (d.timeMode !== 'plan') {
+      const lblDev = document.createElement('div');
+      lblDev.className = 'sec-label';
+      lblDev.textContent = 'Gerät & Aktion';
+      modal.appendChild(lblDev);
+
+      modal.appendChild(buildTargetSelect());
+
+      const selAction = document.createElement('select');
+      selAction.className = 'ed-select';
+      actions.forEach(a => {
+        const opt = document.createElement('option');
+        opt.value = a.id;
+        opt.textContent = a.label;
+        if (a.id === currentAction?.id) opt.selected = true;
+        selAction.appendChild(opt);
+      });
+      selAction.addEventListener('change', e => {
+        this._draft.actionId = e.target.value;
+        const acts = this._getActionsForEntity(this._draft.targetEntity);
+        const act = acts.find(a => a.id === this._draft.actionId);
+        this._draft.paramValue = act?.default ?? null;
+        this._render();
+      });
+      modal.appendChild(selAction);
+
+      if (currentAction?.param) {
+        const pRow = document.createElement('div');
+        pRow.className = 'param-row';
+        const rng = document.createElement('input');
+        rng.type = 'range';
+        rng.min = currentAction.min;
+        rng.max = currentAction.max;
+        rng.step = currentAction.step;
+        rng.value = d.paramValue ?? currentAction.default;
+
+        const pVal = document.createElement('div');
+        pVal.className = 'param-val';
+        pVal.textContent = `${rng.value} ${currentAction.unit}`;
+
+        rng.addEventListener('input', e => {
+          this._draft.paramValue = e.target.value;
+          pVal.textContent = `${e.target.value} ${currentAction.unit}`;
+        });
+        pRow.append(rng, pVal);
+        modal.appendChild(pRow);
+      }
+    }
+
+
+    const footer = document.createElement('div');
+    footer.className = 'ed-footer';
+    const btnCancel = document.createElement('button');
+    btnCancel.className = 'btn-cancel';
+    btnCancel.textContent = 'Abbrechen';
+    btnCancel.addEventListener('click', () => this._closeEditor());
+
+    const btnSave = document.createElement('button');
+    btnSave.className = 'btn-save';
+    btnSave.textContent = 'Fertig';
+    btnSave.addEventListener('click', () => this._saveDraft());
+
+    footer.append(btnCancel, btnSave);
+    modal.appendChild(footer);
+
+    return overlay;
+  }
+
+  getCardSize() {
+    return 6;
+  }
+}
+
+customElements.define('glass-scheduler-card', GlassSchedulerCard);
