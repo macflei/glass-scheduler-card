@@ -34,7 +34,7 @@ Diese Karte ist die Oberfläche – im Hintergrund sorgt die kostenlose Erweiter
 2. Öffne in deinem Home Assistant links in der Seitenleiste **HACS**.
 3. Klicke oben rechts auf die **drei Punkte (`⋮`)** und wähle **Benutzerdefinierte Repositories**.
 4. Im Pop-up-Fenster:
-   * Füge bei **Repository** genau den Pfad `[https://github.com](https://github.com/macflei/glass-scheduler-card)` ein.
+   * Füge bei **Repository** genau den Pfad `https://github.com/macflei/glass-scheduler-card` ein.
    * Wähle bei **Typ / Kategorie** den Punkt **Dashboard** aus.
    * Klicke auf **Hinzufügen** und schließe das Fenster wieder.
 5. Tippe nun oben in die HACS-Suchleiste **Glass Scheduler Card** ein und klicke auf den Eintrag.
