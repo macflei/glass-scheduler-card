@@ -13,6 +13,10 @@ Eine moderne, eigenständige Lovelace-Karte im **3D-Glas-Design** zur komfortabl
 * **Breite Geräte-Unterstützung:** Rollos (`cover`), Heizung/Klima (`climate`), Licht (`light`), Steckdosen (`switch`), Lüftung (`fan`), Sollwert-Helfer (`number`, `input_number`), Auswahlfelder (`select`, `input_select`), Media-Player (`media_player`), Szenen (`scene`) und Skripte (`script`).
 * **Intelligente Übersicht:** Aktive Schaltuhren werden automatisch oben und chronologisch nach dem nächsten Schaltzeitpunkt sortiert; ab zwei Uhren erscheinen automatisch Filter-Pills (`Alle`, `Aktiv`, sowie nach Bereichen).
 
+
+<img width="1679" height="937" alt="Sample" src="https://github.com/user-attachments/assets/626b9810-71c1-4819-b521-53f472714b7a" />
+
+
 ---
 
 ## 📋 Voraussetzung (einmalig vorab)
