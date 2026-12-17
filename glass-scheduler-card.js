@@ -100,6 +100,7 @@ class GlassSchedulerCard extends HTMLElement {
     const isMultiSlot = rawSlots.length > 1 || (typeof rawSlots[0] === 'string' && rawSlots[0].includes(' - '));
 
     let planSlots = [];
+    let planNoStop = false;
     if (rawSlots.length > 0) {
       rawSlots.forEach((s, idx) => {
         let start = '07:00';
@@ -110,16 +111,19 @@ class GlassSchedulerCard extends HTMLElement {
           const parts = s.split(' - ');
           const rawS = (parts[0] || '').trim();
           const rawE = (parts[1] || '').trim();
+          if (!rawE) planNoStop = true;
           start = /^\d{1,2}:\d{2}/.test(rawS) ? rawS.slice(0, 5) : '07:00';
           stop = /^\d{1,2}:\d{2}/.test(rawE) ? rawE.slice(0, 5) : '16:00';
           act = rawActions[idx] || rawActions[0] || {};
         } else if (typeof s === 'object' && s !== null) {
           const rawS = String(s.start || '');
           const rawE = String(s.stop || '');
+          if (!rawE) planNoStop = true;
           start = /^\d{1,2}:\d{2}/.test(rawS) ? rawS.slice(0, 5) : '07:00';
           stop = /^\d{1,2}:\d{2}/.test(rawE) ? rawE.slice(0, 5) : '16:00';
           act = (Array.isArray(s.actions) && s.actions[0]) ? s.actions[0] : (rawActions[idx] || {});
         }
+
 
 
         planSlots.push({
@@ -180,9 +184,11 @@ class GlassSchedulerCard extends HTMLElement {
       service: firstAction.service || '',
       serviceData: firstAction.service_data || firstAction.data || {},
       planSlots,
+      planNoStop,
       nextTrigger: attr.next_trigger || null
     };
   }
+
 
   _parseOffsetMinutes(str) {
     const match = str.match(/([+-])(\d{2}):(\d{2})/);
@@ -407,6 +413,7 @@ class GlassSchedulerCard extends HTMLElement {
         targetEntity,
         actionId: singleMatch.actionId,
         paramValue: singleMatch.paramValue,
+        planNoStop: parsed.planNoStop || false,
         planSlots: draftPlanSlots
       };
     } else {
@@ -426,6 +433,7 @@ class GlassSchedulerCard extends HTMLElement {
         targetEntity: defaultTarget,
         actionId: firstAct.id || '',
         paramValue: firstAct.default ?? null,
+        planNoStop: false,
         planSlots: [
           { start: '07:00', stop: '16:00', actionId: firstAct.id || '', paramValue: firstAct.default ?? null },
           { start: '16:00', stop: '21:00', actionId: firstAct.id || '', paramValue: firstAct.default ?? null }
@@ -440,6 +448,7 @@ class GlassSchedulerCard extends HTMLElement {
     document.getElementById('glass-scheduler-global-modal')?.remove();
     this._render();
   }
+
 
   async _saveDraft() {
     if (!this._draft || !this._hass) return;
@@ -466,11 +475,16 @@ class GlassSchedulerCard extends HTMLElement {
 
     let timeslotsPayload = [];
     if (d.timeMode === 'plan') {
-      timeslotsPayload = d.planSlots.map(sl => ({
-        start: sl.start.length === 5 ? `${sl.start}:00` : sl.start,
-        stop: sl.stop === '00:00' ? '23:59:59' : (sl.stop.length === 5 ? `${sl.stop}:00` : sl.stop),
-        actions: [buildActionObj(sl.actionId, sl.paramValue)]
-      }));
+      timeslotsPayload = d.planSlots.map(sl => {
+        const slotObj = {
+          start: sl.start.length === 5 ? `${sl.start}:00` : sl.start,
+          actions: [buildActionObj(sl.actionId, sl.paramValue)]
+        };
+        if (!d.planNoStop) {
+          slotObj.stop = sl.stop === '00:00' ? '23:59:59' : (sl.stop.length === 5 ? `${sl.stop}:00` : sl.stop);
+        }
+        return slotObj;
+      });
     } else {
       let startStr = `${String(d.hour).padStart(2, '0')}:${String(d.minute).padStart(2, '0')}:00`;
       if (d.timeMode === 'sunrise' || d.timeMode === 'sunset') {
@@ -483,6 +497,7 @@ class GlassSchedulerCard extends HTMLElement {
         }
       ];
     }
+
 
     const weekdays = d.repeatPreset === 'once' ? ['daily'] : this._arrayToWeekdays(d.activeDays);
     const targetName = this._hass.states[d.targetEntity]?.attributes?.friendly_name || d.targetEntity;
@@ -1065,18 +1080,24 @@ class GlassSchedulerCard extends HTMLElement {
           this._render();
         });
 
-        const dash = document.createElement('span');
-        dash.textContent = '–';
+        timeGrp.appendChild(btnStart);
 
-        const btnStop = document.createElement('button');
-        btnStop.className = `plan-time-btn ${isEditingStop ? 'active' : ''}`;
-        btnStop.textContent = sl.stop;
-        btnStop.addEventListener('click', () => {
-          this._draft.editingSlot = isEditingStop ? null : { idx, field: 'stop' };
-          this._render();
-        });
+        let btnStop = null;
+        if (!d.planNoStop) {
+          const dash = document.createElement('span');
+          dash.textContent = '–';
 
-        timeGrp.append(btnStart, dash, btnStop);
+          btnStop = document.createElement('button');
+          btnStop.className = `plan-time-btn ${isEditingStop ? 'active' : ''}`;
+          btnStop.textContent = sl.stop;
+          btnStop.addEventListener('click', () => {
+            this._draft.editingSlot = isEditingStop ? null : { idx, field: 'stop' };
+            this._render();
+          });
+
+          timeGrp.append(dash, btnStop);
+        }
+
         topRow.appendChild(timeGrp);
 
         if (d.planSlots.length > 1) {
@@ -1092,7 +1113,7 @@ class GlassSchedulerCard extends HTMLElement {
         }
         card.appendChild(topRow);
 
-        if (isEditingStart || isEditingStop) {
+        if (isEditingStart || (isEditingStop && btnStop)) {
           const fieldKey = isEditingStart ? 'start' : 'stop';
           const targetBtn = isEditingStart ? btnStart : btnStop;
           const parts = (sl[fieldKey] || '07:00').split(':');
@@ -1161,12 +1182,30 @@ class GlassSchedulerCard extends HTMLElement {
 
       modal.appendChild(slotList);
 
+      const noStopRow = document.createElement('label');
+      noStopRow.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:10px; background:rgba(255,255,255,0.05); padding:10px 12px; border-radius:12px; margin-bottom:10px; cursor:pointer; font-size:13px; font-weight:500;';
+      const noStopTxt = document.createElement('span');
+      noStopTxt.textContent = 'Ohne automatisches Ausschalten am Ende';
+      const noStopChk = document.createElement('input');
+      noStopChk.type = 'checkbox';
+      noStopChk.checked = !!d.planNoStop;
+      noStopChk.style.cssText = 'width:18px; height:18px; cursor:pointer;';
+      noStopChk.addEventListener('change', e => {
+        this._draft.planNoStop = e.target.checked;
+        if (this._draft.planNoStop && this._draft.editingSlot?.field === 'stop') {
+          this._draft.editingSlot = null;
+        }
+        this._render();
+      });
+      noStopRow.append(noStopTxt, noStopChk);
+      modal.appendChild(noStopRow);
+
       const btnAddSlot = document.createElement('button');
       btnAddSlot.className = 'plan-add-slot';
       btnAddSlot.textContent = '+ Weiteren Zeitabschnitt hinzufügen';
       btnAddSlot.addEventListener('click', () => {
         const last = d.planSlots[d.planSlots.length - 1];
-        const nextStart = last ? last.stop : '18:00';
+        const nextStart = last ? (d.planNoStop ? last.start : last.stop) : '18:00';
         const firstAct = actions[0] || {};
         this._draft.planSlots.push({
           start: nextStart,
@@ -1174,12 +1213,11 @@ class GlassSchedulerCard extends HTMLElement {
           actionId: firstAct.id || '',
           paramValue: firstAct.default ?? null
         });
-        this._draft.editingSlot = { idx: this._draft.planSlots.length - 1, field: 'stop' };
+        this._draft.editingSlot = { idx: this._draft.planSlots.length - 1, field: d.planNoStop ? 'start' : 'stop' };
         this._render();
       });
       modal.appendChild(btnAddSlot);
     } else if (d.timeMode === 'fixed') {
-
       const wheelBox = document.createElement('div');
 
       wheelBox.className = 'wheel-box';
