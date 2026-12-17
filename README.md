@@ -6,6 +6,7 @@ Eine moderne, eigenständige Lovelace-Karte im **3D-Glas-Design** zur komfortabl
 
 ## ✨ Highlights & Funktionen
 
+* **All-in-One-Zeitpläne (`Zeitplan`):** Kombiniere beliebig viele Zeitabschnitte in einer einzigen Schaltuhr – pro Abschnitt wahlweise als feste **Uhrzeit** oder als **Sonnenauf- / -untergang** (inkl. Minuten-Versatz und **„Frühestens um / Spätestens um“**-Zeitgrenzen) sowie mit oder ohne automatische Rückschaltung am Block-Ende.
 * **100 % eigenständig:** Keine zusätzlichen Frontend-Add-ons (kein `card-mod`, `button-card` oder `glass-card`) erforderlich.
 * **Intuitives 3D-Scrollrad:** Einstellung von Uhrzeiten über ein touchfreundliches Scrollrad im Apple-Stil.
 * **Astro-Steuerung:** Schalten zu **Sonnenaufgang** oder **Sonnenuntergang** inklusive minutengenauem Offset (`−180` bis `+180` Minuten).
@@ -71,10 +72,12 @@ Diese Karte ist die Oberfläche – im Hintergrund sorgt die kostenlose Erweiter
 ---
 
 > **💡 Praxis-Tipp: `Uhrzeit` vs. `Zeitplan`**
+>
+> **💡 Praxis-Tipp: `Uhrzeit` vs. `Zeitplan`**
 > * **Tab `Zeitplan` (mit Start & Ende, z. B. `07:00 – 08:00`):** Bei Steckdosen (`switch`), Lichtern (`light`) und Rollos (`cover`) schaltet Home Assistant am Ende eines Zeitfensters automatisch wieder aus (bzw. fährt das Rollo zu). Für einen Tagesbetrieb (z. B. `07:00 – 08:00` und `09:00 – 10:00` eingeschaltet) reicht also **ein einziger Zeitplan** mit zwei Einschalt-Blöcken. Bei Heizung/Klima bleibt die eingestellte Solltemperatur hingegen bestehen, bis der nächste Zeitabschnitt einen neuen Wert setzt.
 > * **Tab `Zeitplan` mit Haken „Ohne automatisches Ausschalten am Ende“:** Blendet die Endzeit aus – ideal, um beliebig viele einzelne Schaltbefehle (z. B. `07:00 Einschalten`, `08:30 Ausschalten`, `18:00 Einschalten`) ohne automatische Gegenaktion in **einer einzigen Schaltuhr** zu sammeln.
-> * **Tab `Uhrzeit` / `Aufgang` / `Untergang`:** Ideal für einzelne, feste oder sonnenstandsabhängige Schaltbefehle ohne Rückschaltung (z. B. *„Jeden Abend um 23:00 Uhr alles ausschalten“*).
-
+> * **Astro + Zeitgrenzen direkt im `Zeitplan`:** Jeder Abschnitt im `Zeitplan` lässt sich einzeln auf **Uhrzeit**, **🌅 Aufgang** oder **🌇 Untergang** umstellen – inklusive Minuten-Versatz (`-180` bis `+180` Min.) und optionaler Grenze (**„Frühestens um“** / **„Spätestens um“**), z. B. *„10 Min. vor Sonnenaufgang, aber spätestens um 08:00 Uhr“*.
+> * **Tab `Uhrzeit` / `Aufgang` / `Untergang`:** Ideal für schnelle, einzelne Schaltbefehle ohne mehrstufigen Tagesplan.
 
 
 ---
