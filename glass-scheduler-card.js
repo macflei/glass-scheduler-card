@@ -108,14 +108,19 @@ class GlassSchedulerCard extends HTMLElement {
 
         if (typeof s === 'string') {
           const parts = s.split(' - ');
-          start = (parts[0] || '07:00').trim().slice(0, 5);
-          stop = (parts[1] || '16:00').trim().slice(0, 5);
+          const rawS = (parts[0] || '').trim();
+          const rawE = (parts[1] || '').trim();
+          start = /^\d{1,2}:\d{2}/.test(rawS) ? rawS.slice(0, 5) : '07:00';
+          stop = /^\d{1,2}:\d{2}/.test(rawE) ? rawE.slice(0, 5) : '16:00';
           act = rawActions[idx] || rawActions[0] || {};
         } else if (typeof s === 'object' && s !== null) {
-          start = String(s.start || '07:00').slice(0, 5);
-          stop = String(s.stop || '16:00').slice(0, 5);
+          const rawS = String(s.start || '');
+          const rawE = String(s.stop || '');
+          start = /^\d{1,2}:\d{2}/.test(rawS) ? rawS.slice(0, 5) : '07:00';
+          stop = /^\d{1,2}:\d{2}/.test(rawE) ? rawE.slice(0, 5) : '16:00';
           act = (Array.isArray(s.actions) && s.actions[0]) ? s.actions[0] : (rawActions[idx] || {});
         }
+
 
         planSlots.push({
           start,
