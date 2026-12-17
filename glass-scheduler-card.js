@@ -12,7 +12,7 @@ class GlassSchedulerCard extends HTMLElement {
   setConfig(config) {
     this._config = {
       title: config.title || 'Schaltuhren',
-      include: config.include || ['cover', 'light', 'switch', 'climate', 'number', 'input_number', 'scene', 'script', 'fan', 'select', 'input_select', 'media_player'],
+      include: Array.isArray(config.include) ? config.include : ['cover', 'light', 'switch', 'climate', 'number', 'input_number', 'scene', 'script', 'fan', 'select', 'input_select', 'media_player'],
       exclude: config.exclude || [],
       transparent: config.transparent || false,
       height: config.height || '624px',
@@ -23,18 +23,34 @@ class GlassSchedulerCard extends HTMLElement {
     if (this._hass) this._render();
   }
 
+  static getConfigElement() {
+    return document.createElement('glass-scheduler-card-editor');
+  }
+
+  static getStubConfig() {
+    return {
+      title: 'Schaltuhren',
+      height: '624px',
+      transparent: false,
+      accent_color: '#0A84FF',
+      include: ['cover', 'light', 'switch', 'climate']
+    };
+  }
+
+
 
   set hass(hass) {
     this._hass = hass;
     if (!this._config || this._draft) return;
 
     const schedules = this._getSchedules();
-    const hash = schedules.map(s => `${s.entity_id}:${s.state}:${s.attributes.friendly_name}:${JSON.stringify(s.attributes.weekdays)}:${JSON.stringify(s.attributes.timeslots)}:${s.attributes.next_trigger}`).join('|');
+    const hash = 'render:' + schedules.map(s => `${s.entity_id}:${s.state}:${s.attributes.friendly_name}:${JSON.stringify(s.attributes.weekdays)}:${JSON.stringify(s.attributes.timeslots)}:${s.attributes.next_trigger}`).join('|');
 
     if (hash !== this._renderedHash) {
       this._renderedHash = hash;
       this._render();
     }
+
   }
 
 
@@ -533,14 +549,16 @@ class GlassSchedulerCard extends HTMLElement {
       }
       .header { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 14px 6px; flex-shrink: 0; }
       .filter-bar {
-        display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 12px;
-        scrollbar-width: none; -ms-overflow-style: none;
+        display: flex; flex-wrap: wrap; align-items: center; flex-shrink: 0; gap: 6px;
+        padding: 2px 2px 10px 2px; margin-bottom: 6px;
       }
       .filter-bar::-webkit-scrollbar { display: none; }
       .filter-pill {
-        flex-shrink: 0; padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
-        background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.08);
-        color: rgba(255,255,255,0.72); cursor: pointer; transition: all 0.15s ease;
+        display: inline-flex; align-items: center; justify-content: center;
+        flex-shrink: 0; height: 28px; padding: 0 12px; border-radius: 999px;
+        font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap;
+        background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.1);
+        color: rgba(255,255,255,0.8); cursor: pointer; transition: all 0.15s ease;
       }
       .filter-pill.active {
         background: ${this._config.accent_color}; border-color: ${this._config.accent_color};
@@ -1344,3 +1362,249 @@ class GlassSchedulerCard extends HTMLElement {
 }
 
 customElements.define('glass-scheduler-card', GlassSchedulerCard);
+
+class GlassSchedulerCardEditor extends HTMLElement {
+  constructor() {
+    super();
+    this._searchTerm = '';
+  }
+
+  setConfig(config) {
+    this._config = {
+      title: 'Schaltuhren',
+      height: '624px',
+      transparent: false,
+      accent_color: '#0A84FF',
+      include: ['cover', 'light', 'switch', 'climate', 'number', 'input_number', 'scene', 'script', 'fan', 'select', 'input_select', 'media_player'],
+      ...config
+    };
+    this._render();
+  }
+
+  set hass(hass) {
+    const firstLoad = !this._hass;
+    this._hass = hass;
+    if (firstLoad && this._config) this._render();
+  }
+
+  _fireChanged(newConfig) {
+    this._config = newConfig;
+    this.dispatchEvent(new CustomEvent('config-changed', {
+      detail: { config: newConfig },
+      bubbles: true,
+      composed: true
+    }));
+    this._render();
+  }
+
+  _getAllSupportedEntities() {
+    if (!this._hass) return [];
+    const allowedDomains = ['cover', 'climate', 'light', 'switch', 'fan', 'media_player', 'number', 'input_number', 'select', 'input_select', 'scene', 'script'];
+    return Object.values(this._hass.states)
+      .filter(s => {
+        const dom = s.entity_id.split('.')[0];
+        if (!allowedDomains.includes(dom)) return false;
+        if (s.entity_id.startsWith('switch.schedule_')) return false;
+        return true;
+      })
+      .sort((a, b) => (a.attributes?.friendly_name || a.entity_id).localeCompare(b.attributes?.friendly_name || b.entity_id));
+  }
+
+  _render() {
+    if (!this._config) return;
+    const c = this._config;
+    const domains = [
+      ['cover', 'Rollos'],
+      ['climate', 'Heizung / Klima'],
+      ['light', 'Licht'],
+      ['switch', 'Steckdosen'],
+      ['fan', 'Lüftung'],
+      ['media_player', 'Medien'],
+      ['number', 'Sollwerte (Number)'],
+      ['select', 'Modi (Select)'],
+      ['scene', 'Szenen'],
+      ['script', 'Skripte']
+    ];
+
+    const currentInc = Array.isArray(c.include) ? c.include : [];
+    const selectedEntities = currentInc.filter(item => item.includes('.'));
+    const allEntities = this._getAllSupportedEntities();
+
+    const q = (this._searchTerm || '').toLowerCase().trim();
+    const filteredEntities = allEntities.filter(e => {
+      if (selectedEntities.includes(e.entity_id)) return false;
+      if (!q) return true;
+      const name = (e.attributes?.friendly_name || '').toLowerCase();
+      return name.includes(q) || e.entity_id.toLowerCase().includes(q);
+    }).slice(0, 25);
+
+    const activeElementId = this.querySelector(':focus')?.id;
+    const cursorPos = this.querySelector('#gse-search')?.selectionStart ?? this._searchTerm.length;
+
+    this.innerHTML = `
+      <style>
+        .gse-wrap { display: flex; flex-direction: column; gap: 14px; padding: 8px 0; font-family: inherit; }
+        .gse-row { display: flex; flex-direction: column; gap: 6px; }
+        .gse-row-inline { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .gse-lbl { font-size: 13px; font-weight: 600; opacity: 0.85; }
+        .gse-sub { font-size: 11px; opacity: 0.6; margin-top: -2px; }
+        .gse-inp {
+          width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px;
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.18));
+          background: var(--card-background-color, rgba(0,0,0,0.2)); color: var(--primary-text-color); font-size: 14px;
+        }
+        .gse-color { width: 48px; height: 36px; border: none; border-radius: 8px; cursor: pointer; background: transparent; }
+        .gse-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+        .gse-chip {
+          padding: 7px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer;
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.2));
+          background: transparent; color: var(--primary-text-color); opacity: 0.65; transition: all 0.15s ease;
+        }
+        .gse-chip.active {
+          background: ${c.accent_color || '#0A84FF'}; border-color: ${c.accent_color || '#0A84FF'};
+          color: #fff; opacity: 1;
+        }
+        .gse-ent-box {
+          max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;
+          padding: 6px; border-radius: 12px; border: 1px solid var(--divider-color, rgba(255,255,255,0.14));
+          background: rgba(0,0,0,0.16);
+        }
+        .gse-ent-item {
+          display: flex; align-items: center; justify-content: space-between; gap: 8px;
+          padding: 8px 10px; border-radius: 8px; border: none; background: rgba(255,255,255,0.04);
+          color: var(--primary-text-color); text-align: left; cursor: pointer; font-size: 13px;
+        }
+        .gse-ent-item:hover { background: rgba(255,255,255,0.1); }
+        .gse-ent-id { font-size: 11px; opacity: 0.55; }
+      </style>
+      <div class="gse-wrap">
+        <div class="gse-row">
+          <label class="gse-lbl">Kartentitel</label>
+          <input class="gse-inp" id="gse-title" type="text" value="${c.title || ''}" placeholder="z. B. Schaltuhren">
+        </div>
+        <div class="gse-row-inline">
+          <label class="gse-lbl">Akzentfarbe</label>
+          <input class="gse-color" id="gse-color" type="color" value="${c.accent_color || '#0A84FF'}">
+        </div>
+        <div class="gse-row-inline">
+          <label class="gse-lbl">Kartenhöhe (z. B. 624px oder auto)</label>
+          <input class="gse-inp" id="gse-height" style="max-width:140px; text-align:right;" type="text" value="${c.height || '624px'}">
+        </div>
+        <div class="gse-row-inline">
+          <label class="gse-lbl">Transparenter Hintergrund</label>
+          <input id="gse-transp" type="checkbox" style="width:20px; height:20px; cursor:pointer;" ${c.transparent ? 'checked' : ''}>
+        </div>
+
+        <div class="gse-row">
+          <label class="gse-lbl">Ganze Geräte-Bereiche (optional)</label>
+          <div class="gse-sub">Tipp: Deaktiviere alle Bereiche, wenn diese Karte nur bestimmte Einzelgeräte zeigen soll.</div>
+          <div class="gse-chips">
+            ${domains.map(([dom, lbl]) => `
+              <button type="button" class="gse-chip ${currentInc.includes(dom) ? 'active' : ''}" data-dom="${dom}">${lbl}</button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="gse-row">
+          <label class="gse-lbl">Einzelne Geräte für diese Karte auswählen</label>
+          ${selectedEntities.length > 0 ? `
+            <div class="gse-chips" style="margin-bottom:4px;">
+              ${selectedEntities.map(entId => {
+                const friendly = this._hass?.states[entId]?.attributes?.friendly_name || entId;
+                return `<button type="button" class="gse-chip active" data-rem-ent="${entId}">${friendly} ✕</button>`;
+              }).join('')}
+            </div>
+          ` : ''}
+          <input class="gse-inp" id="gse-search" type="text" value="${this._searchTerm}" placeholder="Gerät suchen (z. B. Klima, Küche, Rollo)...">
+          <div class="gse-ent-box" id="gse-ent-box"></div>
+        </div>
+      </div>
+    `;
+
+    if (activeElementId === 'gse-search') {
+      const inp = this.querySelector('#gse-search');
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(cursorPos, cursorPos);
+      }
+    }
+
+    this.querySelector('#gse-title')?.addEventListener('change', e => {
+      this._fireChanged({ ...this._config, title: e.target.value });
+    });
+    this.querySelector('#gse-color')?.addEventListener('change', e => {
+      this._fireChanged({ ...this._config, accent_color: e.target.value });
+    });
+    this.querySelector('#gse-height')?.addEventListener('change', e => {
+      this._fireChanged({ ...this._config, height: e.target.value || '624px' });
+    });
+    this.querySelector('#gse-transp')?.addEventListener('change', e => {
+      this._fireChanged({ ...this._config, transparent: e.target.checked });
+    });
+
+    this.querySelectorAll('.gse-chip[data-dom]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const dom = btn.dataset.dom;
+        const nextInc = currentInc.includes(dom)
+          ? currentInc.filter(x => x !== dom)
+          : [...currentInc, dom];
+        this._fireChanged({ ...this._config, include: nextInc });
+      });
+    });
+
+    this.querySelector('#gse-search')?.addEventListener('input', e => {
+      this._searchTerm = e.target.value;
+      this._render();
+    });
+
+    const entBox = this.querySelector('#gse-ent-box');
+    if (entBox) {
+      if (filteredEntities.length === 0) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'opacity:0.5; font-size:12px; padding:8px; text-align:center;';
+        empty.textContent = 'Keine weiteren Geräte gefunden';
+        entBox.appendChild(empty);
+      } else {
+        filteredEntities.forEach(e => {
+          const itemBtn = document.createElement('button');
+          itemBtn.type = 'button';
+          itemBtn.className = 'gse-ent-item';
+
+          const nameSpan = document.createElement('span');
+          nameSpan.textContent = e.attributes?.friendly_name || e.entity_id;
+
+          const idSpan = document.createElement('span');
+          idSpan.className = 'gse-ent-id';
+          idSpan.textContent = e.entity_id;
+
+          itemBtn.append(nameSpan, idSpan);
+          itemBtn.addEventListener('click', () => {
+            const nextInc = currentInc.includes(e.entity_id) ? currentInc : [...currentInc, e.entity_id];
+            this._fireChanged({ ...this._config, include: nextInc });
+          });
+          entBox.appendChild(itemBtn);
+        });
+      }
+    }
+
+    this.querySelectorAll('[data-rem-ent]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const entId = btn.dataset.remEnt;
+        const nextInc = currentInc.filter(x => x !== entId);
+        this._fireChanged({ ...this._config, include: nextInc });
+      });
+    });
+  }
+}
+
+if (!customElements.get('glass-scheduler-card-editor')) {
+  customElements.define('glass-scheduler-card-editor', GlassSchedulerCardEditor);
+}
+
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type: 'glass-scheduler-card',
+  name: 'Glass Scheduler Card',
+  description: 'Moderne 3D-Glas-Schaltuhr mit Scrollrad und Mehr-Zeiten-Plänen',
+  preview: true
+});
