@@ -1,3 +1,4 @@
+<img width="1669" height="942" alt="Sample" src="https://github.com/user-attachments/assets/fd88ebb5-f5a9-4097-8269-a325fe3e7a6e" />
 # 🕒 Glass Scheduler Card für Home Assistant
 
 Eine moderne, eigenständige Lovelace-Karte im **3D-Glas-Design** zur komfortablen Verwaltung von Zeitplänen und Schaltuhren in Home Assistant – optimiert für Wand-Tablets, Smartphones und Desktop.
@@ -16,7 +17,7 @@ Eine moderne, eigenständige Lovelace-Karte im **3D-Glas-Design** zur komfortabl
 
 
 
-<img width="1679" height="937" alt="Sample" src="https://github.com/user-attachments/assets/626b9810-71c1-4819-b521-53f472714b7a" />
+<img width="1669" height="942" alt="Sample" src="https://github.com/user-attachments/assets/1f593cf9-b3c0-40db-a1ff-d30c87c52ed2" />
 
 
 ---
