@@ -70,6 +70,14 @@ Diese Karte ist die Oberfläche – im Hintergrund sorgt die kostenlose Erweiter
 
 ---
 
+> **💡 Praxis-Tipp: `Uhrzeit` vs. `Zeitplan`**
+> * **Tab `Zeitplan` (Zeitfenster mit Start & Ende):** Bei Steckdosen (`switch`), Lichtern (`light`) und Rollos (`cover`) schaltet Home Assistant am Ende eines Zeitfensters automatisch wieder aus (bzw. fährt das Rollo zu). Für einen Tagesbetrieb (z. B. `07:00 – 08:00` und `09:00 – 10:00` eingeschaltet) reicht also **ein einziger Zeitplan** mit zwei Einschalt-Blöcken. Bei Heizung/Klima bleibt die eingestellte Solltemperatur hingegen bestehen, bis der nächste Zeitabschnitt einen neuen Wert setzt.
+> * **Tab `Uhrzeit` / `Aufgang` / `Untergang`:** Ideal für einzelne Schaltbefehle ohne automatische Rückschaltung (z. B. *„Jeden Abend um 23:00 Uhr alles ausschalten“*).
+
+
+---
+
+
 ## ⚙️ Erweiterte Konfiguration (optional)
 
 Wenn du mehrere Karten für verschiedene Räume oder Gewerke anlegen möchtest, kannst du die Geräte über `include` und `exclude` gezielt eingrenzen:
