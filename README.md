@@ -46,17 +46,17 @@ Diese Karte ist die Oberfläche – im Hintergrund sorgt die kostenlose Erweiter
 
 ---
 
-## 🖥️ Karte auf deinem Dashboard anzeigen
+## 🖥️ Karte auf deinem Dashboard anzeigen (ganz ohne YAML!)
 
 1. Öffne dein gewünschtes Dashboard und klicke oben rechts auf das **Stift-Symbol (✏️)**, um den Bearbeitungsmodus zu starten.
 2. Klicke unten rechts auf **+ Karte hinzufügen**.
-3. Scrolle ganz nach unten und wähle **Manuell** (ganz am Ende der Liste).
-4. Lösche den vorhandenen Beispieltext im linken Feld und füge stattdessen diese zwei Zeilen ein:
-   ```yaml
-   type: custom:glass-scheduler-card
-   title: Meine Schaltuhren
-   ```
+3. Suche nach **Glass Scheduler Card** (oder scrolle in der Kartenauswahl nach unten) und klicke sie an.
+4. Es öffnet sich direkt der **grafische Konfigurator** mit Live-Vorschau:
+   * Gib oben deinen gewünschten **Kartentitel** ein (z. B. *„Meine Schaltuhren“* oder *„Heizung Wohnzimmer“*).
+   * Wähle bei Bedarf deine **Akzentfarbe**, **Höhe** oder einen **transparenten Hintergrund**.
+   * Klicke an, welche **ganzen Bereiche** (z. B. *Rollos*, *Licht*) oder **einzelnen Geräte** (über das Suchfeld) in dieser Karte angezeigt werden sollen.
 5. Klicke unten rechts auf **Speichern** und oben rechts auf **Fertig** – ab sofort kannst du über das **`+`** in der Karte deine ersten Schaltuhren anlegen!
+
 
 ---
 
