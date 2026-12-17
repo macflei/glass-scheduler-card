@@ -60,6 +60,15 @@ Diese Karte ist die Oberfläche – im Hintergrund sorgt die kostenlose Erweiter
 
 ---
 
+### ⏱️ Deine erste Schaltuhr anlegen
+* Klicke in der Karte oben rechts auf **`+`**.
+* Wähle oben einen der vier Modi: **Uhrzeit** (per 3D-Scrollrad), **Aufgang** oder **Untergang** (mit Minuten-Offset) oder **Zeitplan** (mehrere Zeitfenster pro Tag).
+* Lege **Wochentage**, **Gerät** und **Aktion** fest und tippe auf **Fertig**.
+* **Bearbeiten oder Löschen:** Tippe einfach eine bestehende Schaltuhr direkt auf der Karte an.
+
+
+---
+
 ## ⚙️ Erweiterte Konfiguration (optional)
 
 Wenn du mehrere Karten für verschiedene Räume oder Gewerke anlegen möchtest, kannst du die Geräte über `include` und `exclude` gezielt eingrenzen:
