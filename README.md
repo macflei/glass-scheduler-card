@@ -9,7 +9,7 @@ Eine moderne, eigenständige Lovelace-Karte im **3D-Glas-Design** zur komfortabl
 * **100 % eigenständig:** Keine zusätzlichen Frontend-Add-ons (kein `card-mod`, `button-card` oder `glass-card`) erforderlich.
 * **Intuitives 3D-Scrollrad:** Einstellung von Uhrzeiten über ein touchfreundliches Scrollrad im Apple-Stil.
 * **Astro-Steuerung:** Schalten zu **Sonnenaufgang** oder **Sonnenuntergang** inklusive minutengenauem Offset (`−180` bis `+180` Minuten).
-* **Mehr-Zeiten-Pläne (`Zeitplan`):** Beliebig viele Zeitfenster pro Gerät in einer einzigen Schaltuhr kombinieren (ideal für Heizpläne, z. B. `07:00 – 16:00 → 17 °C`, `16:00 – 21:00 → 20 °C`).
+* **Mehr-Zeiten-Pläne (`Zeitplan`):** Beliebig viele Zeitfenster pro Gerät in einer einzigen Schaltuhr kombinieren – wahlweise mit automatischer Rückschaltung am Block-Ende (z. B. `07:00 – 08:00` einschalten) oder per Schalter **„Ohne automatisches Ausschalten am Ende“** für beliebige Einzelzeitpunkte in einer einzigen Uhr.
 * **Breite Geräte-Unterstützung:** Rollos (`cover`), Heizung/Klima (`climate`), Licht (`light`), Steckdosen (`switch`), Lüftung (`fan`), Sollwert-Helfer (`number`, `input_number`), Auswahlfelder (`select`, `input_select`), Media-Player (`media_player`), Szenen (`scene`) und Skripte (`script`).
 * **Intelligente Übersicht & Sortierung:** Aktive Schaltuhren stehen automatisch ganz oben und werden chronologisch nach dem nächsten Schaltzeitpunkt sortiert (deaktivierte Uhren folgen darunter alphabetisch); ab zwei Uhren erscheinen automatisch Filter-Pills (`Alle`, `Aktiv`, sowie nach Bereichen).
 
