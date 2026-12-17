@@ -15,40 +15,52 @@ Eine moderne, eigenständige Lovelace-Karte im **3D-Glas-Design** zur komfortabl
 
 ---
 
-## 📋 Voraussetzungen
+## 📋 Voraussetzung (einmalig vorab)
 
-In Home Assistant muss die Integration **[Scheduler Component](https://github.com)** (über HACS) installiert und eingerichtet sein.
+Diese Karte ist die Oberfläche – im Hintergrund sorgt die kostenlose Erweiterung **Scheduler Component** dafür, dass die Schaltzeiten zuverlässig ausgeführt werden.
 
----
-
-## 🚀 Installation
-
-### Weg 1: Über HACS (empfohlen)
-1. Öffne in Home Assistant **HACS**.
-2. Klicke oben rechts auf das **Drei-Punkte-Menü (`⋮`) → Benutzerdefinierte Repositories**.
-3. Füge die URL dieses GitHub-Repositories ein, wähle als Kategorie **Dashboard** und klicke auf **Hinzufügen**.
-4. Suche in HACS nach **Glass Scheduler Card**, klicke auf **Herunterladen** und lade dein Dashboard anschließend neu (`Strg + F5`).
-
-### Weg 2: Manuelle Installation
-1. Kopiere die Datei `glass-scheduler-card.js` in deinen Home-Assistant-Ordner `/config/www/`.
-2. Öffne **Einstellungen → Dashboards → `⋮` → Ressourcen → + Ressource hinzufügen**:
-   * **URL:** `/local/glass-scheduler-card.js`
-   * **Ressourcentyp:** `JavaScript-Modul`
-3. Lade dein Dashboard anschließend einmal komplett neu (`Strg + F5`).
+1. Öffne in Home Assistant links in der Seitenleiste **HACS**.
+2. Tippe oben in die Suchleiste **Scheduler Component** ein und klicke darauf.
+3. Klicke unten rechts auf **Herunterladen** und bestätige mit **Herunterladen**.
+4. **Wichtig:** Starte Home Assistant danach einmal neu (**Einstellungen → System → oben rechts auf das Ein/Aus-Symbol → Home Assistant neu starten**).
+5. Gehe nach dem Neustart auf **Einstellungen → Geräte & Dienste → + Integration hinzufügen**, suche nach **Scheduler** und füge sie hinzu.
 
 ---
 
-## ⚙️ Konfiguration im Dashboard (YAML)
+## 🚀 Installation der Karte über HACS (empfohlen)
 
-Füge auf deinem Dashboard eine neue **Manuelle Karte** hinzu und passe die Optionen nach Wunsch an:
+1. Kopiere diesen Repository-Pfad (ersetze `DEIN-BENUTZERNAME` durch deinen echten GitHub-Namen):
+   `https://github.com`
+2. Öffne in deinem Home Assistant links in der Seitenleiste **HACS**.
+3. Klicke oben rechts auf die **drei Punkte (`⋮`)** und wähle **Benutzerdefinierte Repositories**.
+4. Im Pop-up-Fenster:
+   * Füge bei **Repository** genau den Pfad `[https://github.com](https://github.com/macflei/glass-scheduler-card)` ein.
+   * Wähle bei **Typ / Kategorie** den Punkt **Dashboard** aus.
+   * Klicke auf **Hinzufügen** und schließe das Fenster wieder.
+5. Tippe nun oben in die HACS-Suchleiste **Glass Scheduler Card** ein und klicke auf den Eintrag.
+6. Klicke unten rechts auf **Herunterladen** und bestätige das Pop-up erneut mit **Herunterladen**.
+7. Lade dein Home Assistant im Browser einmal komplett neu (am PC mit **`Strg + F5`**, am Tablet/Handy die App einmal komplett schließen und neu öffnen).
 
-### Minimale Konfiguration (zeigt alle unterstützten Geräte)
-```yaml
-type: custom:glass-scheduler-card
-title: Schaltuhren
-```
+---
 
-### Erweiterte Konfiguration (gefiltert nach Raum oder Gewerk)
+## 🖥️ Karte auf deinem Dashboard anzeigen
+
+1. Öffne dein gewünschtes Dashboard und klicke oben rechts auf das **Stift-Symbol (✏️)**, um den Bearbeitungsmodus zu starten.
+2. Klicke unten rechts auf **+ Karte hinzufügen**.
+3. Scrolle ganz nach unten und wähle **Manuell** (ganz am Ende der Liste).
+4. Lösche den vorhandenen Beispieltext im linken Feld und füge stattdessen diese zwei Zeilen ein:
+   ```yaml
+   type: custom:glass-scheduler-card
+   title: Meine Schaltuhren
+   ```
+5. Klicke unten rechts auf **Speichern** und oben rechts auf **Fertig** – ab sofort kannst du über das **`+`** in der Karte deine ersten Schaltuhren anlegen!
+
+---
+
+## ⚙️ Erweiterte Konfiguration (optional)
+
+Wenn du mehrere Karten für verschiedene Räume oder Gewerke anlegen möchtest, kannst du die Geräte über `include` und `exclude` gezielt eingrenzen:
+
 ```yaml
 type: custom:glass-scheduler-card
 title: Rollos & Heizung
