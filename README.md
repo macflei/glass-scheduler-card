@@ -13,6 +13,7 @@ Eine moderne, eigenständige Lovelace-Karte im **3D-Glas-Design** zur komfortabl
 * **Mehr-Zeiten-Pläne (`Zeitplan`):** Beliebig viele Zeitfenster pro Gerät in einer einzigen Schaltuhr kombinieren – wahlweise mit automatischer Rückschaltung am Block-Ende (z. B. `07:00 – 08:00` einschalten) oder per Schalter **„Ohne automatisches Ausschalten am Ende“** für beliebige Einzelzeitpunkte in einer einzigen Uhr.
 * **Breite Geräte-Unterstützung:** Rollos (`cover`), Heizung/Klima (`climate`), Licht (`light`), Steckdosen (`switch`), Lüftung (`fan`), Sollwert-Helfer (`number`, `input_number`), Auswahlfelder (`select`, `input_select`), Media-Player (`media_player`), Szenen (`scene`) und Skripte (`script`).
 * **Intelligente Übersicht & Sortierung:** Aktive Schaltuhren stehen automatisch ganz oben und werden chronologisch nach dem nächsten Schaltzeitpunkt sortiert (deaktivierte Uhren folgen darunter alphabetisch); ab zwei Uhren erscheinen automatisch Filter-Pills (`Alle`, `Aktiv`, sowie nach Bereichen).
+* **Tags & Profile (`tag`):** Trenne Zeitpläne sauber nach Situationen (z. B. `ferien`, `urlaub` oder `alltag`), selbst wenn sie exakt dieselben Geräte steuern – inklusive automatischer Zuweisung beim Erstellen neuer Uhren sowie farblich abgestimmten Tag-Badges im Kartenkopf und auf jeder Kachel.
 
 
 
@@ -72,8 +73,6 @@ Diese Karte ist die Oberfläche – im Hintergrund sorgt die kostenlose Erweiter
 ---
 
 > **💡 Praxis-Tipp: `Uhrzeit` vs. `Zeitplan`**
->
-> **💡 Praxis-Tipp: `Uhrzeit` vs. `Zeitplan`**
 > * **Tab `Zeitplan` (mit Start & Ende, z. B. `07:00 – 08:00`):** Bei Steckdosen (`switch`), Lichtern (`light`) und Rollos (`cover`) schaltet Home Assistant am Ende eines Zeitfensters automatisch wieder aus (bzw. fährt das Rollo zu). Für einen Tagesbetrieb (z. B. `07:00 – 08:00` und `09:00 – 10:00` eingeschaltet) reicht also **ein einziger Zeitplan** mit zwei Einschalt-Blöcken. Bei Heizung/Klima bleibt die eingestellte Solltemperatur hingegen bestehen, bis der nächste Zeitabschnitt einen neuen Wert setzt.
 > * **Tab `Zeitplan` mit Haken „Ohne automatisches Ausschalten am Ende“:** Blendet die Endzeit aus – ideal, um beliebig viele einzelne Schaltbefehle (z. B. `07:00 Einschalten`, `08:30 Ausschalten`, `18:00 Einschalten`) ohne automatische Gegenaktion in **einer einzigen Schaltuhr** zu sammeln.
 > * **Astro + Zeitgrenzen direkt im `Zeitplan`:** Jeder Abschnitt im `Zeitplan` lässt sich einzeln auf **Uhrzeit**, **🌅 Aufgang** oder **🌇 Untergang** umstellen – inklusive Minuten-Versatz (`-180` bis `+180` Min.) und optionaler Grenze (**„Frühestens um“** / **„Spätestens um“**), z. B. *„10 Min. vor Sonnenaufgang, aber spätestens um 08:00 Uhr“*.
@@ -90,6 +89,7 @@ Wenn du mehrere Karten für verschiedene Räume oder Gewerke anlegen möchtest, 
 ```yaml
 type: custom:glass-scheduler-card
 title: Rollos & Heizung
+tag: ferien
 height: 624px
 transparent: false
 accent_color: '#0A84FF'
@@ -103,11 +103,13 @@ exclude:
 
 ### Alle verfügbaren Optionen
 
-| Option | Standard | Beschreibung |
-| :--- | :--- | :--- |
-| `title` | `Schaltuhren` | Überschrift oben links in der Karte. |
-| `height` | `624px` | Feste Höhe der Karte (mit internem Scrollbereich bei vielen Uhren). |
-| `transparent` | `false` | Bei `true` wird der Kartenhintergrund transparent (ideal für eigene Hintergründe). |
-| `accent_color` | `#0A84FF` | Akzentfarbe für aktive Schalter, Wochentage und Buttons (Hex-Code). |
-| `include` | *alle unterstützten Domains* | Liste von Domains (z. B. `cover`, `light`) oder einzelnen Entitäten (`climate.kuche`), die angezeigt und gesteuert werden sollen. |
-| `exclude` | `[]` | Liste einzelner Entitäten oder Schaltuhren, die ausgeblendet werden sollen. |
+| Option | Typ | Standard | Beschreibung |
+| :--- | :--- | :--- | :--- |
+| `type` | `string` | **Pflichtfeld** | Muss `custom:glass-scheduler-card` sein. |
+| `title` | `string` | `'Schaltuhren'` | Überschrift im Kartenkopf. |
+| `tag` | `string` | `''` *(leer)* | Optionales Profil-Etikett (z. B. `ferien`, `urlaub`). Zeigt nur Schaltuhren mit diesem Tag an, weist es neuen Uhren automatisch zu und blendet farbige Tag-Badges ein. Bleibt das Feld leer, werden nur ungetaggte Standard-Uhren angezeigt. |
+| `accent_color` | `string` | `'#0A84FF'` | Akzentfarbe (Hex-Code) für aktive Schalter, Buttons, Filter-Pills und Tag-Badges. |
+| `height` | `string` | `'624px'` | Feste Kartenhöhe (z. B. `'624px'`) oder `'auto'` für flexible Höhe. |
+| `transparent` | `boolean` | `false` | Blendet den dunklen Glashintergrund sowie Rahmen und Schatten der Hauptkarte aus (`true` / `false`). |
+| `include` | `list` | Alle unterstützten Domains | Liste der erlaubten Domains (z. B. `cover`, `climate`, `light`), Wildcards (`*heizung*`) oder einzelnen Entitäts-IDs (`climate.wohnzimmer`). |
+| `exclude` | `list` | `[]` | Liste der Domains, Wildcards oder Entitäts-IDs, die trotz `include` ausgeblendet werden sollen. |
