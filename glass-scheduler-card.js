@@ -8,7 +8,9 @@ class GlassSchedulerCard extends HTMLElement {
     this._renderedHash = '';
     this._activeFilter = 'all';
     this._timer = null;
+    this._modalOverlay = null;
   }
+
 
   connectedCallback() {
     if (!this._timer) {
@@ -37,6 +39,7 @@ class GlassSchedulerCard extends HTMLElement {
       height: config.height || '624px',
       accent_color: config.accent_color || '#0A84FF',
       tag: (config.tag || '').trim().toLowerCase(),
+      show_header_toggle: config.show_header_toggle || false,
       ...config
     };
     this._renderedHash = '';
@@ -232,7 +235,13 @@ class GlassSchedulerCard extends HTMLElement {
       }
     }
 
-    const targetEntity = firstAction.entity_id || (Array.isArray(attr.entities) && attr.entities[0]) || '';
+    const slotActions = Array.isArray(slotObj.actions) ? slotObj.actions : [];
+    const collectedEntities = Array.from(new Set([
+      ...slotActions.map(a => a?.entity_id).filter(Boolean),
+      ...rawActions.map(a => a?.entity_id).filter(Boolean),
+      ...(Array.isArray(attr.entities) ? attr.entities : [])
+    ]));
+    const targetEntity = collectedEntities[0] || '';
 
     return {
       entity_id: stateObj.entity_id,
@@ -246,12 +255,14 @@ class GlassSchedulerCard extends HTMLElement {
       sunOffset,
       activeDays,
       targetEntity,
+      targetEntities: collectedEntities.length > 0 ? collectedEntities : (targetEntity ? [targetEntity] : []),
       service: firstAction.service || '',
       serviceData: firstAction.service_data || firstAction.data || {},
       planSlots,
       planNoStop,
       nextTrigger: attr.next_trigger || null
     };
+
   }
 
 
@@ -294,10 +305,15 @@ class GlassSchedulerCard extends HTMLElement {
 
   _formatActionBadge(parsed) {
     const targetState = this._hass?.states[parsed.targetEntity];
-    const targetName = targetState?.attributes?.friendly_name || parsed.targetEntity;
+    const baseName = targetState?.attributes?.friendly_name || parsed.targetEntity;
+    const extraCount = Array.isArray(parsed.targetEntities) && parsed.targetEntities.length > 1
+      ? parsed.targetEntities.length - 1
+      : 0;
+    const targetName = extraCount > 0 ? `${baseName} (+${extraCount})` : baseName;
     if (parsed.timeMode === 'plan' && parsed.planSlots.length > 0) {
       return `${targetName} • ${parsed.planSlots.length} Zeitabschnitte`;
     }
+
     const srv = parsed.service.split('.').pop();
     const d = parsed.serviceData || {};
 
@@ -513,6 +529,7 @@ class GlassSchedulerCard extends HTMLElement {
         activeDays: [...parsed.activeDays],
         repeatPreset: detectedPreset,
         targetEntity,
+        targetEntities: Array.isArray(parsed.targetEntities) && parsed.targetEntities.length > 0 ? [...parsed.targetEntities] : (targetEntity ? [targetEntity] : []),
         actionId: singleMatch.actionId,
         paramValue: singleMatch.paramValue,
         planNoStop: parsed.planNoStop || false,
@@ -534,6 +551,7 @@ class GlassSchedulerCard extends HTMLElement {
         activeDays: [true, true, true, true, true, false, false],
         repeatPreset: 'workdays',
         targetEntity: defaultTarget,
+        targetEntities: defaultTarget ? [defaultTarget] : [],
         actionId: firstAct.id || '',
         paramValue: firstAct.default ?? null,
         planNoStop: false,
@@ -549,37 +567,46 @@ class GlassSchedulerCard extends HTMLElement {
 
   _closeEditor() {
     this._draft = null;
-    document.getElementById('glass-scheduler-global-modal')?.remove();
+    if (this._modalOverlay) {
+      this._modalOverlay.remove();
+      this._modalOverlay = null;
+    }
     this._render();
   }
+
 
 
   async _saveDraft() {
     if (!this._draft || !this._hass) return;
     const d = this._draft;
 
-    const liveInput = document.querySelector('#glass-scheduler-global-modal .ed-input');
+    const liveInput = this._modalOverlay?.querySelector('.ed-input');
     if (liveInput) d.name = liveInput.value;
 
     const actions = this._getActionsForEntity(d.targetEntity);
-    const buildActionObj = (actionId, paramVal) => {
+    const activeEntities = (Array.isArray(d.targetEntities) && d.targetEntities.length > 0)
+      ? d.targetEntities
+      : (d.targetEntity ? [d.targetEntity] : []);
+
+    const buildActionsList = (actionId, paramVal) => {
       const actObj = actions.find(a => a.id === actionId) || actions[0];
       const realService = actObj?.service || actObj?.id || 'homeassistant.turn_on';
       const serviceData = { ...(actObj?.fixedData || {}) };
       if (actObj?.param && paramVal !== null && paramVal !== '') {
         serviceData[actObj.param] = Number(paramVal);
       }
-      return {
-        entity_id: d.targetEntity,
+      return activeEntities.map(entId => ({
+        entity_id: entId,
         service: realService,
-        service_data: serviceData
-      };
+        service_data: { ...serviceData }
+      }));
     };
 
     let timeslotsPayload = [];
     if (d.timeMode === 'plan') {
       d.planSlots.forEach(sl => {
-        const slotActObj = buildActionObj(sl.actionId, sl.paramValue);
+        const slotActsList = buildActionsList(sl.actionId, sl.paramValue);
+        const firstSlotAct = slotActsList[0] || { service: '' };
         const sType = sl.slotType || 'fixed';
 
         if (sType === 'sunrise' || sType === 'sunset') {
@@ -591,13 +618,13 @@ class GlassSchedulerCard extends HTMLElement {
             timeslotsPayload.push(
               {
                 start: sunStart,
-                actions: [slotActObj],
+                actions: slotActsList,
                 conditions: [{ entity_id: 'sun.sun', condition: 'state', state: sunCondState }],
                 condition_type: 'and'
               },
               {
                 start: limStr,
-                actions: [slotActObj],
+                actions: slotActsList,
                 conditions: [{ entity_id: 'sun.sun', condition: 'state', state: sunCondState }],
                 condition_type: 'and'
               }
@@ -605,15 +632,15 @@ class GlassSchedulerCard extends HTMLElement {
           } else {
             timeslotsPayload.push({
               start: sunStart,
-              actions: [slotActObj]
+              actions: slotActsList
             });
           }
         } else {
           const slotObj = {
             start: sl.start.length === 5 ? `${sl.start}:00` : sl.start,
-            actions: [slotActObj]
+            actions: slotActsList
           };
-          const isTurnOffAction = slotActObj.service.endsWith('.turn_off') || slotActObj.service.endsWith('.close_cover');
+          const isTurnOffAction = firstSlotAct.service.endsWith('.turn_off') || firstSlotAct.service.endsWith('.close_cover');
           if (!d.planNoStop && !isTurnOffAction) {
             slotObj.stop = sl.stop === '00:00' ? '23:59:59' : (sl.stop.length === 5 ? `${sl.stop}:00` : sl.stop);
           }
@@ -628,10 +655,11 @@ class GlassSchedulerCard extends HTMLElement {
       timeslotsPayload = [
         {
           start: startStr,
-          actions: [buildActionObj(d.actionId, d.paramValue)]
+          actions: buildActionsList(d.actionId, d.paramValue)
         }
       ];
     }
+
 
     const weekdays = d.repeatPreset === 'once' ? ['daily'] : this._arrayToWeekdays(d.activeDays);
     const targetName = this._hass.states[d.targetEntity]?.attributes?.friendly_name || d.targetEntity;
@@ -681,7 +709,10 @@ class GlassSchedulerCard extends HTMLElement {
       }
 
       this._draft = null;
-      document.getElementById('glass-scheduler-global-modal')?.remove();
+      if (this._modalOverlay) {
+        this._modalOverlay.remove();
+        this._modalOverlay = null;
+      }
       this._renderedHash = '';
       this._render();
     } catch (err) {
@@ -695,9 +726,14 @@ class GlassSchedulerCard extends HTMLElement {
       entity_id: this._draft.entity_id
     });
     this._draft = null;
+    if (this._modalOverlay) {
+      this._modalOverlay.remove();
+      this._modalOverlay = null;
+    }
     this._renderedHash = '';
     this._render();
   }
+
 
 
   _toggleSchedule(entityId, e) {
@@ -734,6 +770,7 @@ class GlassSchedulerCard extends HTMLElement {
         color: #fff; box-shadow: 0 3px 10px rgba(10,132,255,0.35);
       }
       .title-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
+      .header-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
       .title { font-size: 20px; font-weight: 600; letter-spacing: 0.3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .header-tag-badge {
         display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px;
@@ -742,10 +779,12 @@ class GlassSchedulerCard extends HTMLElement {
         color: ${this._config.accent_color}; flex-shrink: 0;
       }
       .item-tag-pill {
-        display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px;
-        font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px;
-        background: ${this._config.accent_color}24; color: ${this._config.accent_color};
-        vertical-align: middle;
+        display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+        padding: 3px 8px; border-radius: 8px;
+        font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
+        line-height: 1.1; white-space: nowrap;
+        background: ${this._config.accent_color}26; border: 1px solid ${this._config.accent_color}66;
+        color: ${this._config.accent_color};
       }
       .add-btn {
         width: 36px; height: 36px; border-radius: 50%; border: none; color: #fff; font-size: 22px; cursor: pointer;
@@ -765,8 +804,8 @@ class GlassSchedulerCard extends HTMLElement {
       }
 
       .alarm-item.disabled { opacity: 0.55; }
-      .alarm-left { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding-right: 12px; }
       .alarm-name { font-size: 13px; font-weight: 500; color: rgba(255,255,255,0.72); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .alarm-name-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
       .alarm-time { font-size: 34px; font-weight: 600; line-height: 1.05; display: flex; align-items: center; gap: 8px; }
       .sun-badge { font-size: 18px; font-weight: 500; color: #FFD60A; }
       .alarm-days { display: flex; gap: 6px; margin-top: 2px; }
@@ -805,6 +844,10 @@ class GlassSchedulerCard extends HTMLElement {
       @keyframes popZoom { from { opacity: 0; transform: scale(0.94) translateY(8px); } to { opacity: 1; transform: scale(1) translateY(0); } }
       .ed-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
       .ed-title { font-size: 16px; font-weight: 600; }
+      .ed-top-actions { display: flex; align-items: center; gap: 6px; }
+      .act-pill-btn { background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.18); color: #fff; border-radius: 10px; padding: 5px 9px; font-size: 12px; font-weight: 500; cursor: pointer; transition: all 0.15s ease; }
+      .act-pill-btn:hover { background: rgba(255,255,255,0.18); }
+      .act-pill-btn.success { background: rgba(50,215,75,0.22); border-color: rgba(50,215,75,0.5); color: #32D74B; }
       .del-btn { background: rgba(255,69,58,0.18); border: 1px solid rgba(255,69,58,0.4); color: #FF453A; border-radius: 10px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
       .ed-input { width: 100%; background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; padding: 10px 12px; color: #fff; font-size: 14px; margin-bottom: 14px; outline: none; }
       .mode-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; background: rgba(255,255,255,0.06); padding: 4px; border-radius: 12px; margin-bottom: 14px; }
@@ -830,6 +873,18 @@ class GlassSchedulerCard extends HTMLElement {
       .day-circle { width: 36px; height: 36px; border-radius: 50%; border: none; background: rgba(255,255,255,0.07); color: rgba(255,255,255,0.7); font-size: 13px; font-weight: 700; cursor: pointer; }
       .day-circle.active { background: ${this._config.accent_color}; color: #fff; box-shadow: 0 0 10px rgba(10,132,255,0.45); }
       .ed-select { width: 100%; background: #232834; border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; padding: 10px 12px; color: #fff; font-size: 13px; margin-bottom: 10px; outline: none; }
+      .extra-targets-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 10px 0; }
+      .target-chip {
+        display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
+        font-size: 12px; font-weight: 600; background: ${this._config.accent_color}26;
+        border: 1px solid ${this._config.accent_color}70; color: #fff; cursor: pointer;
+      }
+      .target-chip:hover { background: rgba(255,69,58,0.22); border-color: rgba(255,69,58,0.5); }
+      .add-target-select {
+        width: 100%; background: rgba(255,255,255,0.04); border: 1px dashed rgba(255,255,255,0.22);
+        border-radius: 12px; padding: 8px 12px; color: rgba(255,255,255,0.85); font-size: 12px;
+        margin-bottom: 10px; outline: none; cursor: pointer;
+      }
       .param-row { display: flex; align-items: center; gap: 10px; background: rgba(255,255,255,0.05); padding: 10px 12px; border-radius: 12px; margin-bottom: 12px; }
       .param-row input[type="range"] { flex: 1; accent-color: ${this._config.accent_color}; }
       .param-val { font-size: 14px; font-weight: 600; min-width: 52px; text-align: right; }
@@ -878,6 +933,8 @@ class GlassSchedulerCard extends HTMLElement {
     const card = document.createElement('div');
     card.className = 'card';
 
+    const allSchedules = this._getSchedules();
+
     const header = document.createElement('div');
     header.className = 'header';
     const titleGroup = document.createElement('div');
@@ -895,15 +952,37 @@ class GlassSchedulerCard extends HTMLElement {
       titleGroup.appendChild(tagBadge);
     }
 
+    const headerActions = document.createElement('div');
+    headerActions.className = 'header-actions';
+
+    if (this._config.show_header_toggle && allSchedules.length > 0) {
+      const anyActive = allSchedules.some(s => s.state === 'on' || s.state === 'triggered');
+      const mLabel = document.createElement('label');
+      mLabel.className = 'switch';
+      mLabel.title = 'Alle Schaltuhren dieser Karte umschalten';
+      const mInput = document.createElement('input');
+      mInput.type = 'checkbox';
+      mInput.checked = anyActive;
+      mInput.addEventListener('change', () => {
+        const srv = mInput.checked ? 'turn_on' : 'turn_off';
+        const ids = allSchedules.map(s => s.entity_id);
+        this._hass.callService('switch', srv, { entity_id: ids });
+      });
+      const mSlider = document.createElement('span');
+      mSlider.className = 'slider';
+      mLabel.append(mInput, mSlider);
+      headerActions.appendChild(mLabel);
+    }
+
     const addBtn = document.createElement('button');
     addBtn.className = 'add-btn';
     addBtn.textContent = '+';
     addBtn.addEventListener('click', () => this._openEditor(null));
-    header.append(titleGroup, addBtn);
+    headerActions.appendChild(addBtn);
+
+    header.append(titleGroup, headerActions);
     card.appendChild(header);
 
-
-    const allSchedules = this._getSchedules();
 
     // 1. Intelligente Sortierung: Aktive Uhren oben (nach nächstem Trigger), deaktivierte darunter
     const sortedSchedules = [...allSchedules].sort((a, b) => {
@@ -1000,13 +1079,6 @@ class GlassSchedulerCard extends HTMLElement {
         const nameEl = document.createElement('div');
         nameEl.className = 'alarm-name';
         nameEl.textContent = p.name;
-        if (activeTag) {
-          const itemTag = document.createElement('span');
-          itemTag.className = 'item-tag-pill';
-          itemTag.textContent = `#${activeTag}`;
-          nameEl.appendChild(itemTag);
-        }
-
 
         const timeEl = document.createElement('div');
         timeEl.className = 'alarm-time';
@@ -1025,6 +1097,20 @@ class GlassSchedulerCard extends HTMLElement {
         } else {
           timeEl.textContent = `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`;
         }
+
+        if (activeTag) {
+          const itemTag = document.createElement('span');
+          itemTag.className = 'item-tag-pill';
+          const tagLabel = `#${activeTag}`;
+          itemTag.textContent = tagLabel;
+          if (tagLabel.length > 10) {
+            const scaledSize = Math.max(8, Math.floor((10 / tagLabel.length) * 11));
+            itemTag.style.fontSize = `${scaledSize}px`;
+            itemTag.style.letterSpacing = '0px';
+          }
+          timeEl.appendChild(itemTag);
+        }
+
 
 
         const daysEl = document.createElement('div');
@@ -1070,27 +1156,28 @@ class GlassSchedulerCard extends HTMLElement {
     card.appendChild(list);
     this.shadowRoot.appendChild(card);
 
-    let existingOverlay = document.getElementById('glass-scheduler-global-modal');
     if (this._draft) {
       const freshOverlay = this._buildEditorElement();
-      if (existingOverlay) {
-        // Pop-up bleibt stehen: nur den inneren Inhalt ohne Flackern austauschen
-        const oldModal = existingOverlay.querySelector('.editor-modal');
+      if (this._modalOverlay && document.body.contains(this._modalOverlay)) {
+        // Pop-up-Rahmen bleibt stehen: nur die inneren Kind-Elemente austauschen (kein Durchklicken!)
+        const oldModal = this._modalOverlay.querySelector('.editor-modal');
         const newModal = freshOverlay.querySelector('.editor-modal');
         if (oldModal && newModal) {
-          newModal.style.animation = 'none';
-          oldModal.replaceWith(newModal);
+          const prevScroll = oldModal.scrollTop;
+          oldModal.replaceChildren(...newModal.childNodes);
+          oldModal.scrollTop = prevScroll;
         }
       } else {
-        // Erstes Öffnen: Pop-up neu mit Animation einblenden
-        freshOverlay.id = 'glass-scheduler-global-modal';
+        // Erstes Öffnen: eigenes Pop-up für diese Karte erstellen
         const modalStyle = document.createElement('style');
         modalStyle.textContent = this._getStyles();
         freshOverlay.prepend(modalStyle);
         document.body.appendChild(freshOverlay);
+        this._modalOverlay = freshOverlay;
       }
-    } else if (existingOverlay) {
-      existingOverlay.remove();
+    } else if (this._modalOverlay) {
+      this._modalOverlay.remove();
+      this._modalOverlay = null;
     }
 
   }
@@ -1104,12 +1191,20 @@ class GlassSchedulerCard extends HTMLElement {
 
     const overlay = document.createElement('div');
     overlay.className = 'editor-overlay';
+    let downOnBackdrop = false;
+    overlay.addEventListener('pointerdown', e => {
+      e.stopPropagation();
+      downOnBackdrop = (e.target === overlay);
+    });
+    overlay.addEventListener('mousedown', e => e.stopPropagation());
     overlay.addEventListener('click', e => {
       e.stopPropagation();
-      if (e.target === overlay) this._closeEditor();
+      if (downOnBackdrop && e.target === overlay) {
+        this._closeEditor();
+      }
+      downOnBackdrop = false;
     });
-    overlay.addEventListener('pointerdown', e => e.stopPropagation());
-    overlay.addEventListener('mousedown', e => e.stopPropagation());
+
 
 
     const modal = document.createElement('div');
@@ -1124,14 +1219,69 @@ class GlassSchedulerCard extends HTMLElement {
     edTitle.textContent = d.isNew ? 'Neue Schaltuhr' : 'Schaltuhr bearbeiten';
     top.appendChild(edTitle);
 
+    const topActions = document.createElement('div');
+    topActions.className = 'ed-top-actions';
+
+    // 1. "Jetzt testen"-Button (funktioniert bei neuen & bestehenden Uhren)
+    const testBtn = document.createElement('button');
+    testBtn.type = 'button';
+    testBtn.className = 'act-pill-btn';
+    testBtn.textContent = '▶ Testen';
+    testBtn.title = 'Aktion jetzt sofort ausführen';
+    testBtn.addEventListener('click', async () => {
+      if (!this._hass || !d.targetEntity) return;
+      const slotRef = d.timeMode === 'plan' ? (d.planSlots[0] || {}) : d;
+      const actId = slotRef.actionId;
+      const pVal = slotRef.paramValue;
+      const actObj = actions.find(a => a.id === actId) || actions[0];
+      if (!actObj) return;
+      const fullSrv = actObj.service || actObj.id || 'homeassistant.turn_on';
+      const [srvDomain, srvName] = fullSrv.split('.');
+      const testEntities = (Array.isArray(d.targetEntities) && d.targetEntities.length > 0) ? d.targetEntities : [d.targetEntity];
+      const srvData = { entity_id: testEntities, ...(actObj.fixedData || {}) };
+      if (actObj.param && pVal !== null && pVal !== '') {
+        srvData[actObj.param] = Number(pVal);
+      }
+      try {
+        await this._hass.callService(srvDomain, srvName, srvData);
+        testBtn.textContent = '✓ Ausgeführt';
+        testBtn.classList.add('success');
+        setTimeout(() => {
+          testBtn.textContent = '▶ Testen';
+          testBtn.classList.remove('success');
+        }, 1600);
+      } catch (err) {
+        alert(`Test fehlgeschlagen:\n${err?.message || JSON.stringify(err)}`);
+      }
+    });
+    topActions.appendChild(testBtn);
+
     if (!d.isNew) {
+      // 2. "Duplizieren"-Button
+      const dupBtn = document.createElement('button');
+      dupBtn.type = 'button';
+      dupBtn.className = 'act-pill-btn';
+      dupBtn.textContent = 'Kopieren';
+      dupBtn.title = 'Schaltuhr als Kopie übernehmen';
+      dupBtn.addEventListener('click', () => {
+        this._draft.isNew = true;
+        this._draft.entity_id = null;
+        this._draft.name = `${this._draft.name} (Kopie)`.trim();
+        this._render();
+      });
+      topActions.appendChild(dupBtn);
+
+      // 3. "Löschen"-Button
       const delBtn = document.createElement('button');
+      delBtn.type = 'button';
       delBtn.className = 'del-btn';
       delBtn.textContent = 'Löschen';
       delBtn.addEventListener('click', () => this._deleteDraft());
-      top.appendChild(delBtn);
+      topActions.appendChild(delBtn);
     }
+    top.appendChild(topActions);
     modal.appendChild(top);
+
 
     const inpName = document.createElement('input');
     inpName.type = 'text';
@@ -1153,6 +1303,11 @@ class GlassSchedulerCard extends HTMLElement {
     modal.appendChild(modeTabs);
 
     const buildTargetSelect = () => {
+      const wrap = document.createElement('div');
+      const currentList = (Array.isArray(d.targetEntities) && d.targetEntities.length > 0)
+        ? d.targetEntities
+        : (d.targetEntity ? [d.targetEntity] : []);
+
       const selEntity = document.createElement('select');
       selEntity.className = 'ed-select';
       targets.forEach(t => {
@@ -1163,8 +1318,14 @@ class GlassSchedulerCard extends HTMLElement {
         selEntity.appendChild(opt);
       });
       selEntity.addEventListener('change', e => {
-        this._draft.targetEntity = e.target.value;
-        const acts = this._getActionsForEntity(this._draft.targetEntity);
+        const newPrimary = e.target.value;
+        const newDom = newPrimary.split('.')[0];
+        this._draft.targetEntity = newPrimary;
+        // Nur kompatible Geräte derselben Domain behalten, neues Hauptgerät an Position 1
+        const keptOthers = currentList.filter(id => id !== newPrimary && id.split('.')[0] === newDom);
+        this._draft.targetEntities = [newPrimary, ...keptOthers];
+
+        const acts = this._getActionsForEntity(newPrimary);
         this._draft.actionId = acts[0]?.id || '';
         this._draft.paramValue = acts[0]?.default ?? null;
         this._draft.planSlots.forEach(sl => {
@@ -1173,8 +1334,61 @@ class GlassSchedulerCard extends HTMLElement {
         });
         this._render();
       });
-      return selEntity;
+      wrap.appendChild(selEntity);
+
+      // Zusätzliche Geräte als entfernbare Chips anzeigen
+      const extraIds = currentList.slice(1);
+      if (extraIds.length > 0) {
+        const chipsWrap = document.createElement('div');
+        chipsWrap.className = 'extra-targets-wrap';
+        extraIds.forEach(extId => {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'target-chip';
+          const friendly = this._hass?.states[extId]?.attributes?.friendly_name || extId;
+          chip.textContent = `${friendly} ✕`;
+          chip.title = 'Gerät aus dieser Schaltuhr entfernen';
+          chip.addEventListener('click', () => {
+            this._draft.targetEntities = currentList.filter(id => id !== extId);
+            this._render();
+          });
+          chipsWrap.appendChild(chip);
+        });
+        wrap.appendChild(chipsWrap);
+      }
+
+      // Dropdown zum Hinzufügen weiterer kompatibler Geräte derselben Domain
+      const primaryDom = (d.targetEntity || '').split('.')[0];
+      const sameDomainCandidates = targets.filter(
+        t => t.entity_id.split('.')[0] === primaryDom && !currentList.includes(t.entity_id)
+      );
+
+      if (sameDomainCandidates.length > 0) {
+        const addSel = document.createElement('select');
+        addSel.className = 'add-target-select';
+        const placeholderOpt = document.createElement('option');
+        placeholderOpt.value = '';
+        placeholderOpt.textContent = '+ Weiteres Gerät hinzufügen (Gruppen-Aktion)...';
+        addSel.appendChild(placeholderOpt);
+
+        sameDomainCandidates.forEach(c => {
+          const opt = document.createElement('option');
+          opt.value = c.entity_id;
+          opt.textContent = c.attributes.friendly_name || c.entity_id;
+          addSel.appendChild(opt);
+        });
+
+        addSel.addEventListener('change', e => {
+          if (!e.target.value) return;
+          this._draft.targetEntities = [...currentList, e.target.value];
+          this._render();
+        });
+        wrap.appendChild(addSel);
+      }
+
+      return wrap;
     };
+
 
     const createScrollWheel = (curHour, curMin, onHourChange, onMinChange) => {
       const wheelBox = document.createElement('div');
@@ -1876,6 +2090,11 @@ class GlassSchedulerCardEditor extends HTMLElement {
           <label class="gse-lbl">Transparenter Hintergrund</label>
           <input id="gse-transp" type="checkbox" style="width:20px; height:20px; cursor:pointer;" ${c.transparent ? 'checked' : ''}>
         </div>
+        <div class="gse-row-inline">
+          <label class="gse-lbl">Master-Schalter im Kartenkopf</label>
+          <input id="gse-header-toggle" type="checkbox" style="width:20px; height:20px; cursor:pointer;" ${c.show_header_toggle ? 'checked' : ''}>
+        </div>
+
 
         <div class="gse-row">
           <label class="gse-lbl">Ganze Geräte-Bereiche (optional)</label>
@@ -1927,6 +2146,10 @@ class GlassSchedulerCardEditor extends HTMLElement {
     this.querySelector('#gse-transp')?.addEventListener('change', e => {
       this._fireChanged({ ...this._config, transparent: e.target.checked });
     });
+    this.querySelector('#gse-header-toggle')?.addEventListener('change', e => {
+      this._fireChanged({ ...this._config, show_header_toggle: e.target.checked });
+    });
+
 
     this.querySelectorAll('.gse-chip[data-dom]').forEach(btn => {
       btn.addEventListener('click', () => {
