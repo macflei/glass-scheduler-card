@@ -6,16 +6,18 @@ Eine moderne, eigenständige Lovelace-Karte im **3D-Glas-Design** zur komfortabl
 
 ## ✨ Highlights & Funktionen
 
+* **Tags & Profile (`tag`):** Trenne Zeitpläne sauber nach Situationen (z. B. `alltag`, `ferien`, `urlaub`), selbst wenn sie exakt dieselben Geräte steuern – inklusive automatischer Zuweisung beim Erstellen neuer Uhren sowie farblich abgestimmten Tag-Badges im Kartenkopf und direkt neben der Uhrzeit auf jeder Kachel.
+* **Gruppen-Aktionen (Mehrere Geräte pro Schaltuhr):** Füge einer Schaltuhr per **„+ Weiteres Gerät hinzufügen“** beliebig viele kompatible Geräte derselben Kategorie hinzu (z. B. mehrere Lampen oder Rollos gleichzeitig schalten).
+* **Live-Test & Duplizieren im Editor:** Teste jede eingestellte Aktion direkt über **„▶ Testen“** am Gerät oder erstelle per **„Kopieren“** mit einem Klick eine exakte Vorlage einer bestehenden Schaltuhr.
+* **Optionaler Master-Schalter (`show_header_toggle`):** Schalte über einen eigenen Hauptschalter im Kartenkopf alle Schaltuhren einer Karte gleichzeitig ein oder aus.
 * **All-in-One-Zeitpläne (`Zeitplan`):** Kombiniere beliebig viele Zeitabschnitte in einer einzigen Schaltuhr – pro Abschnitt wahlweise als feste **Uhrzeit** oder als **Sonnenauf- / -untergang** (inkl. Minuten-Versatz und **„Frühestens um / Spätestens um“**-Zeitgrenzen) sowie mit oder ohne automatische Rückschaltung am Block-Ende.
 * **100 % eigenständig:** Keine zusätzlichen Frontend-Add-ons (kein `card-mod`, `button-card` oder `glass-card`) erforderlich.
 * **Intuitives 3D-Scrollrad:** Einstellung von Uhrzeiten über ein touchfreundliches Scrollrad im Apple-Stil.
 * **Astro-Steuerung:** Schalten zu **Sonnenaufgang** oder **Sonnenuntergang** inklusive minutengenauem Offset (`−180` bis `+180` Minuten).
-* **Mehr-Zeiten-Pläne (`Zeitplan`):** Beliebig viele Zeitfenster pro Gerät in einer einzigen Schaltuhr kombinieren – wahlweise mit automatischer Rückschaltung am Block-Ende (z. B. `07:00 – 08:00` einschalten) oder per Schalter **„Ohne automatisches Ausschalten am Ende“** für beliebige Einzelzeitpunkte in einer einzigen Uhr.
 * **Breite Geräte-Unterstützung:** Rollos (`cover`), Heizung/Klima (`climate`), Licht (`light`), Steckdosen (`switch`), Lüftung (`fan`), Sollwert-Helfer (`number`, `input_number`), Auswahlfelder (`select`, `input_select`), Media-Player (`media_player`), Szenen (`scene`) und Skripte (`script`).
-* **Intelligente Übersicht & Sortierung:** Aktive Schaltuhren stehen automatisch ganz oben und werden chronologisch nach dem nächsten Schaltzeitpunkt sortiert (deaktivierte Uhren folgen darunter alphabetisch); ab zwei Uhren erscheinen automatisch Filter-Pills (`Alle`, `Aktiv`, sowie nach Bereichen).
-* **Tags & Profile (`tag`):** Trenne Zeitpläne sauber nach Situationen (z. B. `ferien`, `urlaub` oder `alltag`), selbst wenn sie exakt dieselben Geräte steuern – inklusive automatischer Zuweisung beim Erstellen neuer Uhren sowie farblich abgestimmten Tag-Badges im Kartenkopf und auf jeder Kachel.
+* **Intelligente Übersicht, Live-Countdown & Sortierung:** Aktive Schaltuhren stehen automatisch ganz oben und zeigen den nächsten Schaltzeitpunkt inklusive sich selbst aktualisierender Restzeit an (deaktivierte Uhren folgen darunter alphabetisch); ab zwei Uhren erscheinen automatisch Filter-Pills (`Alle`, `Aktiv`, sowie nach Bereichen).
 
-
+---
 
 <img width="1669" height="942" alt="Sample" src="https://github.com/user-attachments/assets/1f593cf9-b3c0-40db-a1ff-d30c87c52ed2" />
 
@@ -103,11 +105,14 @@ exclude:
 
 ### Alle verfügbaren Optionen
 
+Alle Optionen lassen sich bequem über den **visuellen Karten-Editor** in Home Assistant einstellen oder direkt per YAML definieren:
+
 | Option | Typ | Standard | Beschreibung |
 | :--- | :--- | :--- | :--- |
 | `type` | `string` | **Pflichtfeld** | Muss `custom:glass-scheduler-card` sein. |
 | `title` | `string` | `'Schaltuhren'` | Überschrift im Kartenkopf. |
-| `tag` | `string` | `''` *(leer)* | Optionales Profil-Etikett (z. B. `ferien`, `urlaub`). Zeigt nur Schaltuhren mit diesem Tag an, weist es neuen Uhren automatisch zu und blendet farbige Tag-Badges ein. Bleibt das Feld leer, werden nur ungetaggte Standard-Uhren angezeigt. |
+| `tag` | `string` | `''` *(leer)* | Optionales Profil-Etikett (z. B. `alltag`, `ferien`, `urlaub`). Zeigt nur Schaltuhren mit diesem Tag an, weist es neuen Uhren automatisch zu und blendet farbige Tag-Badges ein. Bleibt das Feld leer, werden nur ungetaggte Standard-Uhren angezeigt. |
+| `show_header_toggle` | `boolean` | `false` | Blendet im Kartenkopf links neben dem `+` einen Master-Schalter ein, mit dem alle Schaltuhren dieser Karte gleichzeitig ein- oder ausgeschaltet werden können. |
 | `accent_color` | `string` | `'#0A84FF'` | Akzentfarbe (Hex-Code) für aktive Schalter, Buttons, Filter-Pills und Tag-Badges. |
 | `height` | `string` | `'624px'` | Feste Kartenhöhe (z. B. `'624px'`) oder `'auto'` für flexible Höhe. |
 | `transparent` | `boolean` | `false` | Blendet den dunklen Glashintergrund sowie Rahmen und Schatten der Hauptkarte aus (`true` / `false`). |
