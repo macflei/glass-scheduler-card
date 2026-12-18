@@ -208,7 +208,9 @@ class GlassSchedulerCard extends HTMLElement {
     return {
       entity_id: stateObj.entity_id,
       name: (attr.friendly_name || stateObj.entity_id.replace('switch.schedule_', '')).replace(/^Scheduler\s+/i, ''),
-      enabled: stateObj.state === 'on',
+      enabled: stateObj.state === 'on' || stateObj.state === 'triggered',
+      isTriggered: stateObj.state === 'triggered',
+      repeatType: attr.repeat_type || 'repeat',
       timeMode,
       hour,
       minute,
@@ -222,6 +224,8 @@ class GlassSchedulerCard extends HTMLElement {
       nextTrigger: attr.next_trigger || null
     };
   }
+
+
 
 
 
@@ -294,6 +298,7 @@ class GlassSchedulerCard extends HTMLElement {
   
   _formatNextTrigger(parsed) {
     if (!parsed.enabled) return 'Deaktiviert';
+    if (parsed.isTriggered) return '⏱ Wird ausgeführt...';
     if (!parsed.nextTrigger) return '';
     const dt = new Date(parsed.nextTrigger);
     if (isNaN(dt.getTime())) return '';
@@ -308,6 +313,7 @@ class GlassSchedulerCard extends HTMLElement {
     // Unter 6 Stunden: "In X Min." oder "In X Stunden"
     if (diffMins < 60) return `⏱ In ${Math.max(1, diffMins)} Min.`;
     if (diffHours < 6) return `⏱ In ${diffHours} ${diffHours === 1 ? 'Stunde' : 'Stunden'}`;
+
 
     const timeStr = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -444,6 +450,17 @@ class GlassSchedulerCard extends HTMLElement {
         });
       }
 
+      let detectedPreset = 'custom';
+      if (parsed.repeatType === 'single') {
+        detectedPreset = 'once';
+      } else if (parsed.activeDays.every(Boolean)) {
+        detectedPreset = 'daily';
+      } else if (parsed.activeDays.slice(0, 5).every(Boolean) && !parsed.activeDays[5] && !parsed.activeDays[6]) {
+        detectedPreset = 'workdays';
+      } else if (!parsed.activeDays.slice(0, 5).some(Boolean) && parsed.activeDays[5] && parsed.activeDays[6]) {
+        detectedPreset = 'weekend';
+      }
+
       this._draft = {
         isNew: false,
         entity_id: parsed.entity_id,
@@ -453,7 +470,7 @@ class GlassSchedulerCard extends HTMLElement {
         minute: parsed.minute,
         sunOffset: parsed.sunOffset,
         activeDays: [...parsed.activeDays],
-        repeatPreset: 'custom',
+        repeatPreset: detectedPreset,
         targetEntity,
         actionId: singleMatch.actionId,
         paramValue: singleMatch.paramValue,
@@ -466,6 +483,7 @@ class GlassSchedulerCard extends HTMLElement {
       const firstAct = actions[0] || {};
       this._draft = {
         isNew: true,
+
         entity_id: null,
         name: '',
         timeMode: 'fixed',
@@ -502,7 +520,6 @@ class GlassSchedulerCard extends HTMLElement {
     const liveInput = document.querySelector('#glass-scheduler-global-modal .ed-input');
     if (liveInput) d.name = liveInput.value;
 
-
     const actions = this._getActionsForEntity(d.targetEntity);
     const buildActionObj = (actionId, paramVal) => {
       const actObj = actions.find(a => a.id === actionId) || actions[0];
@@ -528,11 +545,7 @@ class GlassSchedulerCard extends HTMLElement {
           const sunStart = this._formatSunTimeString(sType, sl.sunOffset || 0);
           if (sl.limitEnabled) {
             const limStr = (sl.limitTime || '07:00').length === 5 ? `${sl.limitTime}:00` : sl.limitTime;
-            const isSunrise = sType === 'sunrise';
-            const isEarliest = (sl.limitType || 'earliest') === 'earliest';
-            const sunCondState = isSunrise
-              ? (isEarliest ? 'above_horizon' : 'below_horizon')
-              : (isEarliest ? 'above_horizon' : 'below_horizon');
+            const sunCondState = (sl.limitType || 'earliest') === 'earliest' ? 'above_horizon' : 'below_horizon';
 
             timeslotsPayload.push(
               {
@@ -559,7 +572,8 @@ class GlassSchedulerCard extends HTMLElement {
             start: sl.start.length === 5 ? `${sl.start}:00` : sl.start,
             actions: [slotActObj]
           };
-          if (!d.planNoStop) {
+          const isTurnOffAction = slotActObj.service.endsWith('.turn_off') || slotActObj.service.endsWith('.close_cover');
+          if (!d.planNoStop && !isTurnOffAction) {
             slotObj.stop = sl.stop === '00:00' ? '23:59:59' : (sl.stop.length === 5 ? `${sl.stop}:00` : sl.stop);
           }
           timeslotsPayload.push(slotObj);
@@ -578,8 +592,6 @@ class GlassSchedulerCard extends HTMLElement {
       ];
     }
 
-
-
     const weekdays = d.repeatPreset === 'once' ? ['daily'] : this._arrayToWeekdays(d.activeDays);
     const targetName = this._hass.states[d.targetEntity]?.attributes?.friendly_name || d.targetEntity;
     const firstActLabel = (actions.find(a => a.id === d.actionId) || actions[0])?.label || '';
@@ -597,17 +609,22 @@ class GlassSchedulerCard extends HTMLElement {
         await this._hass.callService('scheduler', 'add', payload);
       } else {
         const wasDisabled = this._hass.states[d.entity_id]?.state === 'off';
-        await this._hass.callService('scheduler', 'add', payload);
+        const oldIds = new Set(Object.keys(this._hass.states).filter(id => id.startsWith('switch.schedule_')));
+
         await this._hass.callService('scheduler', 'remove', {
           entity_id: d.entity_id
         });
+        await this._hass.callService('scheduler', 'add', payload);
+
         if (wasDisabled) {
           setTimeout(() => {
-            const newSlug = 'switch.schedule_' + finalName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-            if (this._hass.states[newSlug]) {
-              this._hass.callService('switch', 'turn_off', { entity_id: newSlug });
+            const createdId = Object.keys(this._hass.states).find(
+              id => id.startsWith('switch.schedule_') && !oldIds.has(id)
+            );
+            if (createdId) {
+              this._hass.callService('switch', 'turn_off', { entity_id: createdId });
             }
-          }, 600);
+          }, 500);
         }
       }
 
@@ -620,8 +637,6 @@ class GlassSchedulerCard extends HTMLElement {
     }
   }
 
-
-
   async _deleteDraft() {
     if (!this._draft || this._draft.isNew || !this._hass) return;
     await this._hass.callService('scheduler', 'remove', {
@@ -631,6 +646,7 @@ class GlassSchedulerCard extends HTMLElement {
     this._renderedHash = '';
     this._render();
   }
+
 
   _toggleSchedule(entityId, e) {
     e.stopPropagation();
