@@ -7,7 +7,26 @@ class GlassSchedulerCard extends HTMLElement {
     this._draft = null;
     this._renderedHash = '';
     this._activeFilter = 'all';
+    this._timer = null;
   }
+
+  connectedCallback() {
+    if (!this._timer) {
+      this._timer = setInterval(() => {
+        if (this._hass && !this._draft) {
+          this._render();
+        }
+      }, 30000);
+    }
+  }
+
+  disconnectedCallback() {
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
+  }
+
 
   setConfig(config) {
     this._config = {
@@ -17,11 +36,13 @@ class GlassSchedulerCard extends HTMLElement {
       transparent: config.transparent || false,
       height: config.height || '624px',
       accent_color: config.accent_color || '#0A84FF',
+      tag: (config.tag || '').trim().toLowerCase(),
       ...config
     };
     this._renderedHash = '';
     if (this._hass) this._render();
   }
+
 
   static getConfigElement() {
     return document.createElement('glass-scheduler-card-editor');
@@ -74,15 +95,23 @@ class GlassSchedulerCard extends HTMLElement {
 
   _getSchedules() {
     if (!this._hass) return [];
+    const cardTag = (this._config.tag || '').trim().toLowerCase();
     return Object.values(this._hass.states)
       .filter(stateObj => {
         if (!stateObj.entity_id.startsWith('switch.schedule_')) return false;
+        const rawTags = stateObj.attributes.tags;
+        const schedTags = Array.isArray(rawTags)
+          ? rawTags.map(t => String(t).trim().toLowerCase())
+          : (rawTags ? [String(rawTags).trim().toLowerCase()] : []);
+        if (cardTag && !schedTags.includes(cardTag)) return false;
+        if (!cardTag && schedTags.length > 0) return false;
         const entities = stateObj.attributes.entities || [];
         if (entities.length === 0) return true;
         return entities.some(e => this._matchesFilter(e));
       })
       .sort((a, b) => (a.attributes.friendly_name || a.entity_id).localeCompare(b.attributes.friendly_name || b.entity_id));
   }
+
 
   _getTargetEntities() {
     if (!this._hass) return [];
@@ -307,24 +336,36 @@ class GlassSchedulerCard extends HTMLElement {
     const diffMs = dt - now;
     if (diffMs < 0) return '';
 
-    const diffMins = Math.round(diffMs / 60000);
-    const diffHours = Math.round(diffMs / 3600000);
+    const totalMins = Math.max(1, Math.round(diffMs / 60000));
+    const daysDiffTotal = Math.floor(totalMins / 1440);
+    const hours = Math.floor((totalMins % 1440) / 60);
+    const mins = totalMins % 60;
 
-    // Unter 6 Stunden: "In X Min." oder "In X Stunden"
-    if (diffMins < 60) return `⏱ In ${Math.max(1, diffMins)} Min.`;
-    if (diffHours < 6) return `⏱ In ${diffHours} ${diffHours === 1 ? 'Stunde' : 'Stunden'}`;
-
+    let relStr = '';
+    if (daysDiffTotal >= 1) {
+      relStr = `in ${daysDiffTotal} ${daysDiffTotal === 1 ? 'Tag' : 'Tagen'}${hours > 0 ? ` ${hours} Std.` : ''}`;
+    } else if (hours >= 1) {
+      relStr = `in ${hours} Std.${mins > 0 ? ` ${mins} Min.` : ''}`;
+    } else {
+      relStr = `in ${mins} Min.`;
+    }
 
     const timeStr = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const targetDay = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
     const dayDiff = Math.round((targetDay - today) / 86400000);
 
-    if (dayDiff === 0) return `⏱ Heute um ${timeStr}`;
-    if (dayDiff === 1) return `⏱ Morgen um ${timeStr}`;
-    const days = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
-    return `⏱ ${days[dt.getDay()]} um ${timeStr}`;
+    let whenStr = '';
+    if (dayDiff === 0) whenStr = `Heute um ${timeStr}`;
+    else if (dayDiff === 1) whenStr = `Morgen um ${timeStr}`;
+    else {
+      const days = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+      whenStr = `${days[dt.getDay()]} um ${timeStr}`;
+    }
+
+    return `⏱ ${whenStr} (${relStr})`;
   }
+
 
   _getActionsForEntity(entityId) {
     if (!entityId) return [];
@@ -597,12 +638,23 @@ class GlassSchedulerCard extends HTMLElement {
     const firstActLabel = (actions.find(a => a.id === d.actionId) || actions[0])?.label || '';
     const finalName = d.name.trim() || (d.timeMode === 'plan' ? `${targetName} (Zeitplan)` : `${targetName} (${firstActLabel})`);
 
+    const cardTag = (this._config.tag || '').trim().toLowerCase();
+    const existingRawTags = !d.isNew ? this._hass.states[d.entity_id]?.attributes?.tags : null;
+    const existingTags = Array.isArray(existingRawTags)
+      ? existingRawTags.map(t => String(t).trim().toLowerCase())
+      : (existingRawTags ? [String(existingRawTags).trim().toLowerCase()] : []);
+    const finalTags = cardTag
+      ? Array.from(new Set([...existingTags, cardTag]))
+      : existingTags;
+
     const payload = {
       name: finalName,
       weekdays: weekdays,
       timeslots: timeslotsPayload,
-      repeat_type: d.repeatPreset === 'once' ? 'single' : 'repeat'
+      repeat_type: d.repeatPreset === 'once' ? 'single' : 'repeat',
+      ...(finalTags.length > 0 ? { tags: finalTags } : {})
     };
+
 
     try {
       if (d.isNew) {
@@ -681,7 +733,20 @@ class GlassSchedulerCard extends HTMLElement {
         background: ${this._config.accent_color}; border-color: ${this._config.accent_color};
         color: #fff; box-shadow: 0 3px 10px rgba(10,132,255,0.35);
       }
-      .title { font-size: 20px; font-weight: 600; letter-spacing: 0.3px; }
+      .title-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
+      .title { font-size: 20px; font-weight: 600; letter-spacing: 0.3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .header-tag-badge {
+        display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px;
+        font-size: 11px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;
+        background: ${this._config.accent_color}26; border: 1px solid ${this._config.accent_color}80;
+        color: ${this._config.accent_color}; flex-shrink: 0;
+      }
+      .item-tag-pill {
+        display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px;
+        font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px;
+        background: ${this._config.accent_color}24; color: ${this._config.accent_color};
+        vertical-align: middle;
+      }
       .add-btn {
         width: 36px; height: 36px; border-radius: 50%; border: none; color: #fff; font-size: 22px; cursor: pointer;
         background: linear-gradient(180deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.04) 100%);
@@ -815,15 +880,28 @@ class GlassSchedulerCard extends HTMLElement {
 
     const header = document.createElement('div');
     header.className = 'header';
+    const titleGroup = document.createElement('div');
+    titleGroup.className = 'title-group';
     const title = document.createElement('div');
     title.className = 'title';
     title.textContent = this._config.title;
+    titleGroup.appendChild(title);
+
+    const activeTag = (this._config.tag || '').trim();
+    if (activeTag) {
+      const tagBadge = document.createElement('span');
+      tagBadge.className = 'header-tag-badge';
+      tagBadge.textContent = activeTag;
+      titleGroup.appendChild(tagBadge);
+    }
+
     const addBtn = document.createElement('button');
     addBtn.className = 'add-btn';
     addBtn.textContent = '+';
     addBtn.addEventListener('click', () => this._openEditor(null));
-    header.append(title, addBtn);
+    header.append(titleGroup, addBtn);
     card.appendChild(header);
+
 
     const allSchedules = this._getSchedules();
 
@@ -922,6 +1000,13 @@ class GlassSchedulerCard extends HTMLElement {
         const nameEl = document.createElement('div');
         nameEl.className = 'alarm-name';
         nameEl.textContent = p.name;
+        if (activeTag) {
+          const itemTag = document.createElement('span');
+          itemTag.className = 'item-tag-pill';
+          itemTag.textContent = `#${activeTag}`;
+          nameEl.appendChild(itemTag);
+        }
+
 
         const timeEl = document.createElement('div');
         timeEl.className = 'alarm-time';
@@ -1774,6 +1859,11 @@ class GlassSchedulerCardEditor extends HTMLElement {
           <label class="gse-lbl">Kartentitel</label>
           <input class="gse-inp" id="gse-title" type="text" value="${c.title || ''}" placeholder="z. B. Schaltuhren">
         </div>
+        <div class="gse-row">
+          <label class="gse-lbl">Tag / Profil (optional)</label>
+          <div class="gse-sub">Leer lassen für normale Schaltuhren, oder z. B. „ferien“ eintragen.</div>
+          <input class="gse-inp" id="gse-tag" type="text" value="${c.tag || ''}" placeholder="z. B. ferien">
+        </div>
         <div class="gse-row-inline">
           <label class="gse-lbl">Akzentfarbe</label>
           <input class="gse-color" id="gse-color" type="color" value="${c.accent_color || '#0A84FF'}">
@@ -1824,6 +1914,10 @@ class GlassSchedulerCardEditor extends HTMLElement {
     this.querySelector('#gse-title')?.addEventListener('change', e => {
       this._fireChanged({ ...this._config, title: e.target.value });
     });
+    this.querySelector('#gse-tag')?.addEventListener('change', e => {
+      this._fireChanged({ ...this._config, tag: e.target.value.trim().toLowerCase() });
+    });
+
     this.querySelector('#gse-color')?.addEventListener('change', e => {
       this._fireChanged({ ...this._config, accent_color: e.target.value });
     });
